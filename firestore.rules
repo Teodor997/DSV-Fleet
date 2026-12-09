@@ -1,0 +1,65 @@
+rules_version = '2';
+// Reguli Firestore pentru aplicatia Flota.
+// Rolurile si proiectele se verifica aici, pe server, nu doar in interfata.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function notSetUp() { return !exists(/databases/$(database)/documents/meta/setup); }
+
+    // Utilizatorul aplicatiei legat de dispozitivul curent (sesiunea se creeaza doar cu PIN corect).
+    function me() {
+      return get(/databases/$(database)/documents/users/$(get(/databases/$(database)/documents/sessions/$(request.auth.uid)).data.userId)).data;
+    }
+    function isActive() { return me().active == true; }
+    function isAdmin() { let u = me(); return u.active == true && u.role == 'admin'; }
+    function canRead(p) {
+      let u = me();
+      return u.active == true && (u.role == 'admin' || u.projects.size() == 0 || p in u.projects);
+    }
+    function canWrite(p) {
+      let u = me();
+      return u.active == true && (u.role == 'admin' || (u.role == 'operator' && (u.projects.size() == 0 || p in u.projects)));
+    }
+
+    // Marcajul "aplicatia are administrator". Se creeaza o singura data, la prima pornire.
+    match /meta/setup {
+      allow read: if signedIn();
+      allow create: if signedIn() && notSetUp();
+    }
+    match /meta/settings {
+      allow read: if isActive();
+      allow write: if (signedIn() && notSetUp()) || isAdmin();
+    }
+
+    // Lista de utilizatori (nume, rol, proiecte) – necesara pe ecranul de autentificare.
+    match /users/{id} {
+      allow read: if signedIn();
+      allow write: if (signedIn() && notSetUp()) || isAdmin();
+    }
+    // PIN-urile (doar amprenta lor) – nu pot fi citite de nimeni din aplicatie.
+    match /userSecrets/{id} {
+      allow read: if false;
+      allow write: if (signedIn() && notSetUp()) || isAdmin();
+    }
+
+    // Sesiunea: un dispozitiv se leaga de un utilizator doar daca trimite PIN-ul corect.
+    match /sessions/{uid} {
+      allow read, delete: if signedIn() && request.auth.uid == uid;
+      allow create, update: if signedIn() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['userId', 'pinHash', 'at'])
+        && get(/databases/$(database)/documents/users/$(request.resource.data.userId)).data.active == true
+        && request.resource.data.pinHash == get(/databases/$(database)/documents/userSecrets/$(request.resource.data.userId)).data.pinHash;
+    }
+
+    // Masinile si jurnalul de km / alimentari, grupate pe proiect.
+    match /projects/{p}/vehicles/{id} {
+      allow read: if canRead(p);
+      allow write: if canWrite(p);
+    }
+    match /projects/{p}/logs/{id} {
+      allow read: if canRead(p);
+      allow write: if canWrite(p);
+    }
+  }
+}

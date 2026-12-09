@@ -1,0 +1,295 @@
+/* Flota – utilitare, calcul rute si stratul de date (Firebase sau demo local) */
+(function(){
+'use strict';
+const F = window.F = {};
+const S = F.state = { user:null, users:[], settings:null, vehicles:[], logs:[] };
+F.onData = function(){};
+F.onKick = function(){};
+F.LOG_DAYS = 120; // cate zile de citiri km se incarca la deschidere (tine consumul de citiri Firestore sub control)
+
+/* ---------- utilitare ---------- */
+F.esc = s => String(s==null?'':s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+F.uid = () => Math.random().toString(36).slice(2,10)+Date.now().toString(36).slice(-5);
+F.iso = d => d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+F.today = () => F.iso(new Date());
+F.fmtDate = iso => iso ? String(iso).split('-').reverse().join('.') : '';
+F.num = (n,d) => (n==null||n===''||isNaN(n)) ? '—' : Number(n).toLocaleString('ro-RO',{minimumFractionDigits:d||0,maximumFractionDigits:d||0});
+F.norm = s => String(s||'').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[-.,]/g,' ').replace(/\s+/g,' ').trim();
+F.daysTo = iso => { if(!iso) return null; const a=new Date(iso+'T00:00:00'), b=new Date(F.today()+'T00:00:00'); return Math.round((a-b)/86400000); };
+F.hav = (a,b) => { const R=6371, r=Math.PI/180, dLat=(b.lat-a.lat)*r, dLng=(b.lng-a.lng)*r;
+  const h=Math.sin(dLat/2)**2+Math.cos(a.lat*r)*Math.cos(b.lat*r)*Math.sin(dLng/2)**2; return 2*R*Math.asin(Math.sqrt(h)); };
+
+F.sha256 = function(str){
+  const isPrime=n=>{ for(let i=2;i*i<=n;i++) if(n%i===0) return false; return true; };
+  const frac=x=>Math.floor((x-Math.floor(x))*4294967296)>>>0;
+  const K=[], H=[];
+  for(let n=2,i=0;i<64;n++) if(isPrime(n)){ if(i<8) H[i]=frac(Math.sqrt(n)); K[i++]=frac(Math.cbrt(n)); }
+  const bytes=Array.from(new TextEncoder().encode(str)), bits=bytes.length*8;
+  bytes.push(0x80); while(bytes.length%64!==56) bytes.push(0);
+  bytes.push(0,0,0,0,(bits>>>24)&255,(bits>>>16)&255,(bits>>>8)&255,bits&255);
+  const rotr=(x,n)=>(x>>>n)|(x<<(32-n)), w=new Array(64);
+  for(let o=0;o<bytes.length;o+=64){
+    for(let i=0;i<16;i++) w[i]=((bytes[o+i*4]<<24)|(bytes[o+i*4+1]<<16)|(bytes[o+i*4+2]<<8)|bytes[o+i*4+3])>>>0;
+    for(let i=16;i<64;i++){ const a=w[i-15], b=w[i-2];
+      w[i]=(w[i-16]+(rotr(a,7)^rotr(a,18)^(a>>>3))+w[i-7]+(rotr(b,17)^rotr(b,19)^(b>>>10)))>>>0; }
+    let a=H[0],b=H[1],c=H[2],d=H[3],e=H[4],f=H[5],g=H[6],h=H[7];
+    for(let i=0;i<64;i++){
+      const t1=(h+(rotr(e,6)^rotr(e,11)^rotr(e,25))+((e&f)^(~e&g))+K[i]+w[i])>>>0;
+      const t2=((rotr(a,2)^rotr(a,13)^rotr(a,22))+((a&b)^(a&c)^(b&c)))>>>0;
+      h=g; g=f; f=e; e=(d+t1)>>>0; d=c; c=b; b=a; a=(t1+t2)>>>0;
+    }
+    H[0]=(H[0]+a)>>>0; H[1]=(H[1]+b)>>>0; H[2]=(H[2]+c)>>>0; H[3]=(H[3]+d)>>>0;
+    H[4]=(H[4]+e)>>>0; H[5]=(H[5]+f)>>>0; H[6]=(H[6]+g)>>>0; H[7]=(H[7]+h)>>>0;
+  }
+  return H.map(x=>('00000000'+x.toString(16)).slice(-8)).join('');
+};
+F.pinHash = (userId,pin) => F.sha256('flota|'+userId+'|'+pin);
+
+/* polilinie codata (precizie 5) – geometria rutei se pastreaza ca text */
+F.encodePoly = function(pts){
+  let out='', pl=0, pg=0;
+  const enc=v=>{ v=v<0?~(v<<1):(v<<1); let s=''; while(v>=0x20){ s+=String.fromCharCode((0x20|(v&0x1f))+63); v>>=5; } return s+String.fromCharCode(v+63); };
+  for(const p of pts){ const la=Math.round(p[0]*1e5), ln=Math.round(p[1]*1e5); out+=enc(la-pl)+enc(ln-pg); pl=la; pg=ln; }
+  return out;
+};
+F.decodePoly = function(str){
+  const pts=[]; let i=0, la=0, ln=0;
+  const next=()=>{ let r=0, s=0, b; do{ b=str.charCodeAt(i++)-63; r|=(b&0x1f)<<s; s+=5; }while(b>=0x20); return (r&1)?~(r>>1):(r>>1); };
+  while(i<(str||'').length){ la+=next(); ln+=next(); pts.push([la/1e5, ln/1e5]); }
+  return pts;
+};
+F.simplify = function(pts, tol){
+  if(pts.length<3) return pts;
+  const keep=new Uint8Array(pts.length); keep[0]=keep[pts.length-1]=1;
+  const stack=[[0,pts.length-1]];
+  while(stack.length){
+    const [a,b]=stack.pop(); let md=0, mi=-1;
+    const ax=pts[a][1], ay=pts[a][0], bx=pts[b][1], by=pts[b][0], dx=bx-ax, dy=by-ay, len=dx*dx+dy*dy;
+    for(let i=a+1;i<b;i++){
+      const px=pts[i][1], py=pts[i][0]; let t=len?((px-ax)*dx+(py-ay)*dy)/len:0; t=Math.max(0,Math.min(1,t));
+      const ex=px-(ax+t*dx), ey=py-(ay+t*dy), d=ex*ex+ey*ey; if(d>md){ md=d; mi=i; }
+    }
+    if(mi>0 && md>tol*tol){ keep[mi]=1; stack.push([a,mi],[mi,b]); }
+  }
+  return pts.filter((p,i)=>keep[i]);
+};
+
+F.defSettings = () => ({ title:'DSV Fleet', projects:['ADR','LCW','TC'], depot:{name:'DBS',lat:null,lng:null}, workDays:250, driverSeat:true, orsKey:'' });
+
+/* ---------- localitati ---------- */
+let LOCN=null;
+F.searchLoc = function(q, near){
+  q=F.norm(q); if(q.length<2) return [];
+  const L=window.LOCALITATI||[]; if(!LOCN) LOCN=L.map(l=>F.norm(l[0]));
+  const res=[];
+  for(let i=0;i<L.length;i++){
+    const n=LOCN[i]; let rank=-1;
+    if(n===q) rank=0; else if(n.startsWith(q)) rank=1; else if(n.indexOf(' '+q)>=0) rank=2; else if(q.length>=3 && n.indexOf(q)>=0) rank=3;
+    if(rank<0) continue;
+    const l=L[i]; res.push({name:l[0], county:l[1], lat:l[2], lng:l[3], rank, dist: near?F.hav(near,{lat:l[2],lng:l[3]}):0});
+  }
+  res.sort((a,b)=> (Math.min(a.rank,1)-Math.min(b.rank,1)) || (near ? a.dist-b.dist : 0) || a.rank-b.rank || a.name.localeCompare(b.name,'ro'));
+  return res.slice(0,8);
+};
+
+/* ---------- rute ---------- */
+F.route = async function(pts, key){
+  const finish=(coords, meters, secs, src)=>({ km:(meters||0)/1000, min:(secs||0)/60, geom:F.encodePoly(F.simplify(coords.map(c=>[c[1],c[0]]),0.00012)), src });
+  if(key){
+    try{
+      const r=await fetch('https://api.openrouteservice.org/v2/directions/driving-car/geojson',{ method:'POST',
+        headers:{'Authorization':key,'Content-Type':'application/json'},
+        body:JSON.stringify({coordinates:pts.map(p=>[p.lng,p.lat]), radiuses:pts.map(()=>-1), instructions:false}) });
+      if(!r.ok) throw new Error('openrouteservice a răspuns cu eroarea '+r.status);
+      const f=(await r.json()).features[0], sm=f.properties.summary||{};
+      F.routeError=''; return finish(f.geometry.coordinates, sm.distance, sm.duration, 'ors');
+    }catch(e){ F.routeError=String(e.message||e); }
+  }
+  try{
+    const r=await fetch('https://routing.openstreetmap.de/routed-car/route/v1/driving/'+pts.map(p=>p.lng.toFixed(5)+','+p.lat.toFixed(5)).join(';')+'?overview=full&geometries=geojson');
+    if(!r.ok) throw new Error('OSRM '+r.status);
+    const j=await r.json(); if(j.code!=='Ok') throw new Error('OSRM '+j.code);
+    return finish(j.routes[0].geometry.coordinates, j.routes[0].distance, j.routes[0].duration, 'osrm');
+  }catch(e){
+    let km=0; for(let i=1;i<pts.length;i++) km+=F.hav(pts[i-1],pts[i]); km*=1.3;
+    return { km, min:km/45*60, geom:F.encodePoly(pts.map(p=>[p.lat,p.lng])), src:'linie' };
+  }
+};
+/* ordinea cea mai scurta a opririlor; daca ultima oprire este depozitul, ramane la capat */
+F.bestOrder = function(stops){
+  if(stops.length<3) return stops.slice();
+  const fixedEnd = !!stops[stops.length-1].depot;
+  const mov = fixedEnd ? stops.slice(0,-1) : stops.slice(), end = fixedEnd ? stops[stops.length-1] : null;
+  const len = arr => { let s=0; for(let i=1;i<arr.length;i++) s+=F.hav(arr[i-1],arr[i]); return s; };
+  let best=null, bl=Infinity;
+  if(mov.length<=8){
+    const perm=(arr,k)=>{ if(k===arr.length){ const c=end?arr.concat([end]):arr, l=len(c); if(l<bl){ bl=l; best=c.slice(); } return; }
+      for(let i=k;i<arr.length;i++){ [arr[k],arr[i]]=[arr[i],arr[k]]; perm(arr,k+1); [arr[k],arr[i]]=[arr[i],arr[k]]; } };
+    perm(mov.slice(),0);
+  }else{
+    const starts = end ? [end] : mov;
+    for(const st of starts){
+      const left=mov.filter(x=>x!==st), path=[st]; let cur=st;
+      while(left.length){ let bi=0, bd=Infinity; left.forEach((x,i)=>{ const d=F.hav(cur,x); if(d<bd){ bd=d; bi=i; } }); cur=left.splice(bi,1)[0]; path.push(cur); }
+      path.reverse(); const l=len(path); if(l<bl){ bl=l; best=path; }
+    }
+  }
+  return best;
+};
+
+/* ---------- drepturi ---------- */
+F.visibleProjects = function(){
+  const all=(S.settings&&S.settings.projects)||[], u=S.user; if(!u) return [];
+  if(u.role==='admin' || !u.projects || !u.projects.length) return all.slice();
+  return all.filter(p=>u.projects.includes(p));
+};
+F.canEdit = project => !!S.user && (S.user.role==='admin' || (S.user.role==='operator' && F.visibleProjects().includes(project)));
+F.canEditAny = () => !!S.user && (S.user.role==='admin' || (S.user.role==='operator' && F.visibleProjects().length>0));
+F.isAdmin = () => !!S.user && S.user.role==='admin';
+
+/* ---------- calcule pe masina ---------- */
+F.occupied = v => (v.passengers||[]).length + (S.settings.driverSeat?1:0);
+F.freeSeats = v => (Number(v.seats)||0) - F.occupied(v);
+F.kmYear = v => (Number(v.routeKm)||0) * (Number(v.tripsPerDay)||0) * (Number(S.settings.workDays)||0);
+F.itpStatus = v => { const d=F.daysTo(v.itp); if(d==null) return {cls:'b-bad', txt:'lipsă'}; return {cls: d<7?'b-bad':(d<=30?'b-warn':'b-ok'), txt:F.fmtDate(v.itp), days:d}; };
+F.vehicleStats = function(v){
+  const ls=S.logs.filter(l=>l.vehicleId===v.id).sort((a,b)=> a.date<b.date?-1:a.date>b.date?1:(a.odo-b.odo));
+  const r={ n:ls.length, lastOdo:null, lastDate:null, kmMonth:null, cons:null, cost:0, estMonth:F.kmYear(v)/12 };
+  if(!ls.length) return r;
+  const first=ls[0], last=ls[ls.length-1]; r.lastOdo=last.odo; r.lastDate=last.date;
+  ls.forEach(l=>{ r.cost+=Number(l.cost)||0; });
+  const km=last.odo-first.odo, days=(new Date(last.date)-new Date(first.date))/86400000;
+  if(km>0 && days>=7) r.kmMonth=km/days*30.44;
+  const lit=ls.slice(1).reduce((s,l)=>s+(Number(l.liters)||0),0);
+  if(km>0 && lit>0) r.cons=lit/km*100;
+  return r;
+};
+
+/* ---------- strat de date: DEMO (localStorage) ---------- */
+const pub = u => ({ id:u.id, name:u.name, role:u.role, projects:u.projects||[], active:u.active!==false });
+const KEY='dsv-fleet-demo-v1';
+const Local = {
+  d:null,
+  save(){ try{ localStorage.setItem(KEY, JSON.stringify(this.d)); }catch(e){} },
+  async start(){ try{ this.d=JSON.parse(localStorage.getItem(KEY)); }catch(e){ this.d=null; } if(!this.d){ this.d=seedDemo(); this.save(); } },
+  async isSetUp(){ return true; },
+  async listUsers(){ return this.d.users.map(pub); },
+  async bootstrap(){},
+  async login(id,pin){ const u=this.d.users.find(x=>x.id===id); if(!u || u.active===false || u.pinHash!==F.pinHash(id,pin)) throw new Error('PIN greșit sau utilizator inactiv.'); this.d.session=id; this.save(); return pub(u); },
+  async resume(){ const u=this.d.users.find(x=>x.id===this.d.session); return u && u.active!==false ? pub(u) : null; },
+  async logout(){ this.d.session=null; this.save(); },
+  watch(){ this.push(); },
+  stop(){},
+  push(){ S.settings=Object.assign(F.defSettings(), this.d.settings); S.users=this.d.users.map(pub);
+    const me=S.users.find(u=>S.user && u.id===S.user.id); if(me) S.user=me;
+    const vis=F.visibleProjects(); S.vehicles=this.d.vehicles.filter(v=>vis.includes(v.project)); S.logs=this.d.logs.filter(l=>vis.includes(l.project)); F.onData(); },
+  async saveSettings(s){ this.d.settings=s; this.save(); this.push(); },
+  async saveVehicle(v){ const i=this.d.vehicles.findIndex(x=>x.id===v.id); if(i>=0) this.d.vehicles[i]=v; else this.d.vehicles.push(v); this.save(); this.push(); },
+  async deleteVehicle(v){ this.d.vehicles=this.d.vehicles.filter(x=>x.id!==v.id); this.save(); this.push(); },
+  async saveLog(l){ const i=this.d.logs.findIndex(x=>x.id===l.id); if(i>=0) this.d.logs[i]=l; else this.d.logs.push(l); this.save(); this.push(); },
+  async deleteLog(l){ this.d.logs=this.d.logs.filter(x=>x.id!==l.id); this.save(); this.push(); },
+  async saveUser(u,pin){ let x=this.d.users.find(y=>y.id===u.id); if(!x){ x={id:u.id}; this.d.users.push(x); } Object.assign(x, pub(u)); if(pin) x.pinHash=F.pinHash(u.id,pin); this.save(); this.push(); }
+};
+function seedDemo(){
+  const loc=(name,county)=>{ const l=(window.LOCALITATI||[]).find(x=>x[0]===name && x[1]===county); return l?{name:l[0],county:l[1],lat:l[2],lng:l[3]}:null; };
+  const dep={name:'DBS',county:'',lat:44.4584,lng:25.9733,depot:true};
+  const mk=(project,plate,driver,program,itp,names)=>{
+    const stops=names.map(n=>loc(n[0],n[1])).filter(Boolean).concat([Object.assign({},dep)]);
+    const passengers=[]; stops.slice(0,-1).forEach((s,i)=>passengers.push({name:'Pasager '+plate.slice(-3)+'-'+(i+1), stop:s.name+'|'+s.county}));
+    let km=0; for(let i=1;i<stops.length;i++) km+=F.hav(stops[i-1],stops[i]); km*=1.3;
+    return { id:F.uid(), project, plate, driver, seats:7, program, itp, tripsPerDay:2, passengers, stops, routeKm:km, routeMin:km/45*60,
+      routeGeom:F.encodePoly(stops.map(s=>[s.lat,s.lng])), routeSrc:'demo', note:'' };
+  };
+  const plus=n=>{ const d=new Date(); d.setDate(d.getDate()+n); return F.iso(d); };
+  const users=[{id:'demo-admin',name:'Administrator (demo)',role:'admin',projects:[],active:true,pin:'1234'},
+    {id:'demo-op',name:'Operator LCW (demo)',role:'operator',projects:['LCW'],active:true,pin:'1111'},
+    {id:'demo-viz',name:'Vizualizare (demo)',role:'viewer',projects:[],active:true,pin:'2222'}];
+  users.forEach(u=>{ u.pinHash=F.pinHash(u.id,u.pin); delete u.pin; });
+  const s=F.defSettings(); s.depot={name:'DBS',lat:dep.lat,lng:dep.lng};
+  const vehicles=[
+    mk('ADR','B 001 DEM','Șofer Demo 1','Intermediar 08:30 - 17:00',plus(400),[['Poroinica','DB'],['Ionești','DB'],['Potlogeni-Deal','DB'],['Palanca','GR']]),
+    mk('LCW','B 002 DEM','Șofer Demo 2','06:00 - 14:30',plus(20),[['Zidurile','DB'],['Drăgăneasca','GR']]),
+    mk('LCW','B 003 DEM','Șofer Demo 3','08:30 - 17:00','',[['Trestieni','GR']])
+  ];
+  const v0=vehicles[0], logs=[
+    {id:F.uid(),vehicleId:v0.id,project:'ADR',date:plus(-30),odo:120000,liters:null,cost:null,note:'citire inițială',by:'demo'},
+    {id:F.uid(),vehicleId:v0.id,project:'ADR',date:plus(-15),odo:121650,liters:140,cost:1050,note:'',by:'demo'},
+    {id:F.uid(),vehicleId:v0.id,project:'ADR',date:plus(-1),odo:123240,liters:132,cost:990,note:'',by:'demo'}];
+  return { users, settings:s, vehicles, logs, session:null };
+}
+
+/* ---------- strat de date: FIREBASE ---------- */
+const Fb = {
+  un:[], pun:[], pkey:null, pv:{}, pl:{},
+  async start(){
+    firebase.initializeApp(window.FLOTA_CONFIG.firebase);
+    this.auth=firebase.auth(); this.fs=firebase.firestore(); this.fs.settings({ignoreUndefinedProperties:true});
+    await new Promise((res,rej)=>{ const un=this.auth.onAuthStateChanged(u=>{ un(); if(u) res(); else this.auth.signInAnonymously().then(res,rej); }, rej); });
+  },
+  me(){ return this.auth.currentUser.uid; },
+  async isSetUp(){ return (await this.fs.doc('meta/setup').get()).exists; },
+  async listUsers(){ const q=await this.fs.collection('users').get(); return q.docs.map(d=>pub(Object.assign({id:d.id}, d.data()))); },
+  async bootstrap(name,pin){
+    const id=this.fs.collection('users').doc().id, b=this.fs.batch();
+    b.set(this.fs.doc('users/'+id), {name, role:'admin', projects:[], active:true});
+    b.set(this.fs.doc('userSecrets/'+id), {pinHash:F.pinHash(id,pin)});
+    b.set(this.fs.doc('meta/settings'), F.defSettings());
+    b.set(this.fs.doc('meta/setup'), {at:Date.now()});
+    await b.commit(); return id;
+  },
+  async login(id,pin){
+    try{ await this.fs.doc('sessions/'+this.me()).set({userId:id, pinHash:F.pinHash(id,pin), at:Date.now()}); }
+    catch(e){ if(e && e.code==='permission-denied') throw new Error('PIN greșit sau utilizator inactiv.'); throw e; }
+    return (await this.listUsers()).find(u=>u.id===id);
+  },
+  async resume(){
+    const s=await this.fs.doc('sessions/'+this.me()).get(); if(!s.exists) return null;
+    const u=(await this.listUsers()).find(x=>x.id===s.data().userId); return u && u.active ? u : null;
+  },
+  async logout(){ this.stop(); try{ await this.fs.doc('sessions/'+this.me()).delete(); }catch(e){} },
+  stop(){ this.un.concat(this.pun).forEach(f=>f()); this.un=[]; this.pun=[]; this.pkey=null; this.pv={}; this.pl={}; },
+  watch(){
+    this.stop();
+    const err=e=>{ console.error(e); F.onError && F.onError(e); };
+    this.un.push(this.fs.doc('meta/settings').onSnapshot(s=>{ S.settings=Object.assign(F.defSettings(), s.data()||{}); this.sub(); F.onData(); }, err));
+    this.un.push(this.fs.collection('users').onSnapshot(q=>{
+      S.users=q.docs.map(d=>pub(Object.assign({id:d.id}, d.data())));
+      const me=S.users.find(u=>S.user && u.id===S.user.id); if(!me || !me.active){ F.onKick(); return; }
+      S.user=me; if(S.settings) this.sub(); F.onData();
+    }, err));
+  },
+  sub(){
+    const vis=F.visibleProjects(), key=vis.join('|'); if(key===this.pkey) return;
+    this.pkey=key; this.pun.forEach(f=>f()); this.pun=[]; this.pv={}; this.pl={};
+    const err=e=>{ console.error(e); F.onError && F.onError(e); };
+    const c=new Date(); c.setDate(c.getDate()-F.LOG_DAYS); const cutoff=F.iso(c);
+    const merge=()=>{ S.vehicles=[].concat.apply([],Object.values(this.pv)); S.logs=[].concat.apply([],Object.values(this.pl)); F.onData(); };
+    vis.forEach(p=>{
+      this.pun.push(this.fs.collection('projects/'+p+'/vehicles').onSnapshot(q=>{ this.pv[p]=q.docs.map(d=>Object.assign({}, d.data(), {id:d.id, project:p})); merge(); }, err));
+      this.pun.push(this.fs.collection('projects/'+p+'/logs').where('date','>=',cutoff).onSnapshot(q=>{ this.pl[p]=q.docs.map(d=>Object.assign({}, d.data(), {id:d.id, project:p})); merge(); }, err));
+    });
+    if(!vis.length) merge();
+  },
+  async saveSettings(s){ await this.fs.doc('meta/settings').set(s); },
+  async saveVehicle(v, oldProject){
+    const data=Object.assign({}, v); delete data.id;
+    const ref=this.fs.doc('projects/'+v.project+'/vehicles/'+v.id);
+    if(oldProject && oldProject!==v.project){ const b=this.fs.batch(); b.delete(this.fs.doc('projects/'+oldProject+'/vehicles/'+v.id)); b.set(ref,data); await b.commit(); }
+    else await ref.set(data);
+  },
+  async deleteVehicle(v){ await this.fs.doc('projects/'+v.project+'/vehicles/'+v.id).delete(); },
+  async saveLog(l){ const data=Object.assign({}, l); delete data.id; await this.fs.doc('projects/'+l.project+'/logs/'+l.id).set(data); },
+  async deleteLog(l){ await this.fs.doc('projects/'+l.project+'/logs/'+l.id).delete(); },
+  async saveUser(u,pin){
+    const b=this.fs.batch();
+    b.set(this.fs.doc('users/'+u.id), {name:u.name, role:u.role, projects:u.projects||[], active:u.active!==false});
+    if(pin) b.set(this.fs.doc('userSecrets/'+u.id), {pinHash:F.pinHash(u.id,pin)});
+    await b.commit();
+  },
+  newUserId(){ return this.fs.collection('users').doc().id; }
+};
+
+const cfg=(window.FLOTA_CONFIG&&window.FLOTA_CONFIG.firebase)||{};
+F.mode = cfg.apiKey ? 'firebase' : 'demo';
+F.DB = F.mode==='firebase' ? Fb : Local;
+})();
