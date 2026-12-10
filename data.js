@@ -183,7 +183,11 @@ F.kmContractYear = c => { if(!c || !(Number(c.kmContract)>0)) return null; if(c.
   if(!c.from || !c.to) return null; const days=(new Date(c.to)-new Date(c.from))/86400000; return days>0 ? Number(c.kmContract)/(days/365.25) : null; };
 F.fuelThisMonth = car => { const ym=F.today().slice(0,7), ids=F.carVehicles(car).map(v=>v.id);
   return S.logs.filter(l=>ids.includes(l.vehicleId) && String(l.date).slice(0,7)===ym).reduce((s,l)=>s+(Number(l.cost)||0),0); };
-F.empVehicle = id => S.vehicles.find(v=>(v.passengers||[]).some(p=>p.empId===id)) || null;
+F.empVehicle = id => S.vehicles.find(v=>v.driverEmpId===id || (v.passengers||[]).some(p=>p.empId===id)) || null;
+// masina unui angajat: sofer pe o ruta, pasager pe o ruta sau sofer implicit al unei masini din registru
+F.empCar = id => { const v=F.empVehicle(id); if(v) return {plate:v.plate, driver:v.driver, role:v.driverEmpId===id?'șofer':'pasager', v};
+  const c=S.cars.find(x=>x.driverEmpId===id); return c?{plate:c.plate, driver:c.driver, role:'șofer', v:null}:null; };
+F.driverLoc = car => { if(!car) return null; const e=car.driverEmpId && S.emps.find(x=>x.id===car.driverEmpId); const l=(e&&e.loc)||car.driverLoc; return (l&&l.lat!=null)?l:null; };
 F.occupied = v => (v.passengers||[]).length + (S.settings.driverSeat?1:0);
 F.freeSeats = v => F.seatsOf(v) - F.occupied(v);
 // o cursa = tur-retur: traseul parcurs dus si intors
