@@ -334,7 +334,7 @@ function viewMasini(){
       ${adm?`<div class="card"><div class="k">Cost lunar total</div><div class="v">${F.num(cost)}</div><div class="s">lei pe lună</div></div>
       <div class="card"><div class="k">Contracte care expiră</div><div class="v" style="color:${exp?'var(--bad)':'inherit'}">${exp}</div><div class="s">în următoarele 90 de zile sau expirate</div></div>`:''}</div>
     <div class="bar"><input type="search" id="qc" class="grow" placeholder="Caută după număr, model, șofer sau proiect…" value="${esc(ui.qc||'')}">
-      <button class="btn" data-act="csvCars">Export Excel (CSV)</button>${F.canEditCars()?'<button class="btn pri" data-act="newCar">+ Mașină nouă</button>':''}</div>
+      <button class="btn" data-act="csvCars">Export Excel (CSV)</button>${F.canEditCars()?'<button class="btn" data-act="tpl" data-k="cars">Șablon Excel</button><label class="btn">Import Excel<input type="file" accept=".xlsx" data-imp="cars" style="display:none"></label><button class="btn pri" data-act="newCar">+ Mașină nouă</button>':''}</div>
     <div class="panel scroll" id="ctable"></div>
     ${adm?'<p class="small">Km contractuali, perioada, costul lunar și limita cardului sunt vizibile doar administratorilor. Cardul de carburant se compară cu alimentările introduse în luna curentă.</p>':''}`;
   $('#qc').addEventListener('input',e=>{ ui.qc=e.target.value; carTable(); }); carTable();
@@ -378,7 +378,7 @@ function viewAngajati(){
       <div class="card"><div class="k">Cu mașină</div><div class="v">${withCar}</div></div>
       <div class="card"><div class="k">Fără mașină</div><div class="v" style="color:${all.length-withCar?'var(--warn)':'inherit'}">${all.length-withCar}</div></div></div>
     <div class="bar">${projChips()}<button class="chip ${ui.empFree?'on':''}" data-act="empFree">Doar fără mașină</button><input type="search" id="qe" class="grow" placeholder="Caută după nume sau localitate…" value="${esc(ui.qe||'')}">
-      <button class="btn" data-act="csvEmps">Export Excel (CSV)</button>${F.canEditAny()?'<button class="btn pri" data-act="newEmp">+ Angajat nou</button>':''}</div>
+      <button class="btn" data-act="csvEmps">Export Excel (CSV)</button>${F.canEditAny()?'<button class="btn" data-act="tpl" data-k="emps">Șablon Excel</button><label class="btn">Import Excel<input type="file" accept=".xlsx" data-imp="emps" style="display:none"></label><button class="btn pri" data-act="newEmp">+ Angajat nou</button>':''}</div>
     <div class="panel scroll" id="etable"></div>
     <p class="small">Angajații apar ca sugestii când adaugi pasageri pe o mașină; localitatea lor intră automat în rută. Pasagerii se pot scrie în continuare și de mână.</p>`;
   $('#qe').addEventListener('input',e=>{ ui.qe=e.target.value; empTable(); }); empTable();
@@ -408,6 +408,93 @@ function openEmp(id){
 function empLoc(){ const l=ui.emp.loc;
   $('#eLocBox').innerHTML=l?`<div style="display:flex;gap:8px;align-items:center"><span class="badge b-pr">${esc(l.name)}${l.county?' ('+esc(l.county)+')':''}</span><button class="btn sm" data-act="eLocClear">Schimbă</button></div>`
     :`<div class="ac"><input type="search" id="eLoc" autocomplete="off" placeholder="Caută localitatea…"><div class="acl hidden" id="eAcl"></div></div>`; }
+
+/* ================= Sabloane si import Excel ================= */
+const IMP={
+  emps:{ sheet:'Angajati', key:'nume', file:'sablon_angajati.xlsx', cols:[['name','Nume','nume',30],['project','Proiect','proiect',12],['loc','Localitate','localitate',26],['county','Județ','judet',14],['note','Observații','observatii',34]] },
+  cars:{ sheet:'Masini', key:'nr auto', file:'sablon_masini.xlsx', cols:[['plate','Nr auto','nr auto',14],['model','Marcă / model','marca',24],['seats','Locuri','locuri',9],['itp','ITP (zz.ll.aaaa)','itp',16],['note','Observații','observatii',30]],
+    adm:[['km','Km contractuali','km contractuali',16],['unit','Km pe (an / total)','km pe',18],['from','Contract de la','contract de la',15],['to','Contract până la','contract pana la',16],['cost','Cost lunar (lei)','cost lunar',16],['card','Limită card carburant (lei pe lună)','limita card',30]] }
+};
+const impCols=k=>IMP[k].cols.concat(k==='cars'&&F.isAdmin()?IMP.cars.adm:[]);
+function saveBlob(name, blob){ const el=document.createElement('a'); el.href=URL.createObjectURL(blob); el.download=name; document.body.appendChild(el); el.click(); el.remove(); }
+async function makeTemplate(k){
+  await F.loadExcel(); const wb=new ExcelJS.Workbook(), ws=wb.addWorksheet(IMP[k].sheet), cols=impCols(k), projs=F.visibleProjects().filter(F.canEdit);
+  ws.columns=cols.map(c=>({header:c[1], width:c[3]})); ws.views=[{state:'frozen', ySplit:1}];
+  ws.getRow(1).eachCell(c=>{ c.font={bold:true,color:{argb:'FFFFFFFF'}}; c.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FF002664'}}; c.alignment={vertical:'middle'}; }); ws.getRow(1).height=22;
+  cols.forEach((c,i)=>{ const list=c[0]==='project'?projs.join(','):(c[0]==='unit'?'an,total':'');
+    if(['itp','from','to'].includes(c[0])) ws.getColumn(i+1).numFmt='dd.mm.yyyy';
+    if(list) for(let r=2;r<=1000;r++) ws.getCell(r,i+1).dataValidation={type:'list', allowBlank:true, formulae:['"'+list+'"'], showErrorMessage:true, errorTitle:'Valoare nepermisă', error:'Alege din listă: '+list}; });
+  const info=wb.addWorksheet('Instructiuni'); info.getColumn(1).width=110;
+  const lines=k==='emps'?['Completează foaia „Angajati”, câte un angajat pe rând, începând cu rândul 2. Nu schimba denumirile coloanelor.','Nume – obligatoriu.','Proiect – obligatoriu, unul dintre: '+projs.join(', ')+'.','Localitate – numele localității din care vine angajatul, scris ca în nomenclator (ex. Potlogeni-Deal). Diacriticele nu contează.','Județ – opțional, dar recomandat când există mai multe localități cu același nume. Poți scrie indicativul auto (DB) sau denumirea (Dâmbovița).','Un angajat care există deja (același nume în același proiect) este actualizat, nu dublat.','Exemplu: Popescu Ion | '+(projs[0]||'ADR')+' | Poroinica | DB']
+    :['Completează foaia „Masini”, câte o mașină pe rând, începând cu rândul 2. Nu schimba denumirile coloanelor.','Nr auto – obligatoriu (ex. B 261 DSV).','Locuri – cu tot cu șofer; dacă lipsește la o mașină nouă, se pune 7.','ITP și datele de contract – ca dată Excel sau text de forma zz.ll.aaaa.','O mașină care există deja în registru este actualizată: celulele goale nu șterg nimic.'].concat(F.isAdmin()?['Km pe – „an” dacă numărul de km contractuali este pe an, „total” dacă este pe toată perioada contractului (atunci sunt necesare și datele contractului).','Cost lunar și limita cardului – în lei.']:[]).concat(['Exemplu: B 261 DSV | Ford Transit | 9 | 09.06.2029']);
+  lines.forEach(t=>info.addRow([t])); info.getRow(1).font={bold:true};
+  saveBlob(IMP[k].file, new Blob([await wb.xlsx.writeBuffer()],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}));
+}
+const cellVal=v=>{ if(v==null) return ''; if(v instanceof Date) return v; if(typeof v==='object'){ if(v.richText) return v.richText.map(r=>r.text).join(''); if(v.result!==undefined) return cellVal(v.result); if(v.text!==undefined) return String(v.text); return ''; } return v; };
+const cellTxt=v=>(v instanceof Date)?F.fmtDate(v.toISOString().slice(0,10)):String(v==null?'':v).trim();
+const okDate=(y,m,d)=>{ y=+y; m=+m; d=+d; const t=new Date(Date.UTC(y,m-1,d)); return (y>=1990&&y<=2100&&t.getUTCFullYear()===y&&t.getUTCMonth()===m-1&&t.getUTCDate()===d)?y+'-'+String(m).padStart(2,'0')+'-'+String(d).padStart(2,'0'):null; };
+const toIso=v=>{ if(v===''||v==null) return ''; if(v instanceof Date) return isNaN(v)?null:okDate(v.getUTCFullYear(),v.getUTCMonth()+1,v.getUTCDate());
+  if(typeof v==='number'){ const d=new Date(Math.round((v-25569)*86400000)); return isNaN(d)?null:okDate(d.getUTCFullYear(),d.getUTCMonth()+1,d.getUTCDate()); }
+  const s=String(v).trim(); if(!s) return ''; let m=s.match(/^(\d{1,2})[.\/-](\d{1,2})[.\/-](\d{4})$/); if(m) return okDate(m[3],m[2],m[1]);
+  m=s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/); return m?okDate(m[1],m[2],m[3]):null; };
+const toNum=v=>{ if(v===''||v==null) return null; if(typeof v==='number') return v; let s=String(v).replace(/\s|lei|km/gi,''); if(/^\d{1,3}(\.\d{3})+$/.test(s)) s=s.replace(/\./g,''); else if(s.indexOf(',')>=0) s=s.replace(/\./g,'').replace(',','.'); const n=Number(s); return (s===''||isNaN(n))?NaN:n; };
+async function importFile(k, file){
+  if(!file) return;
+  try{
+    await F.loadExcel(); const wb=new ExcelJS.Workbook(); await wb.xlsx.load(await file.arrayBuffer());
+    const ws=wb.worksheets[0]; if(!ws) throw new Error('Fișierul nu are nicio foaie.');
+    const rows=[]; ws.eachRow({includeEmpty:false},(row,n)=>{ const arr=[]; row.eachCell({includeEmpty:true},(c,col)=>{ arr[col-1]=cellVal(c.value); }); rows.push({n, a:arr}); });
+    const cols=impCols(k); let hi=-1, idx={};
+    for(let r=0;r<Math.min(rows.length,15)&&hi<0;r++){ const h=rows[r].a.map(x=>F.norm(cellTxt(x))); if(h.some(x=>x.indexOf(IMP[k].key)===0)){ hi=r; cols.forEach(c=>{ idx[c[0]]=h.findIndex(x=>x && x.indexOf(c[2])===0); }); } }
+    if(hi<0) throw new Error('Nu găsesc rândul cu denumirile coloanelor (lipsește coloana „'+cols[0][1]+'”). Folosește șablonul.');
+    const data=rows.slice(hi+1).map(r=>{ const o={_n:r.n}; cols.forEach(c=>{ o[c[0]]=idx[c[0]]>=0?r.a[idx[c[0]]]:''; if(o[c[0]]==null) o[c[0]]=''; }); return o; }).filter(o=>cols.some(c=>cellTxt(o[c[0]])!==''));
+    if(!data.length) throw new Error('Fișierul nu conține niciun rând completat sub antet.');
+    ui.imp={k, name:file.name, items:(k==='emps'?prepEmps:prepCars)(data)}; showImport();
+  }catch(e){ toast('Import eșuat: '+((e&&e.message)||e), true); }
+}
+function prepEmps(data){
+  const projs=F.visibleProjects().filter(F.canEdit), d=S.settings.depot||{}, near=d.lat!=null?d:null, seen={};
+  return data.map(o=>{ const it={n:o._n, cells:[cellTxt(o.name),cellTxt(o.project),cellTxt(o.loc),cellTxt(o.county)], st:'new', msg:''};
+    const name=cellTxt(o.name), pr=cellTxt(o.project), proj=projs.find(p=>F.norm(p)===F.norm(pr)) || (!pr&&projs.length===1?projs[0]:null);
+    if(!name){ it.st='err'; it.msg='lipsește numele'; return it; }
+    if(!proj){ it.st='err'; it.msg=pr?'proiectul „'+pr+'” nu există sau nu ai drept pe el':'lipsește proiectul'; return it; }
+    const key=proj+'|'+F.norm(name); if(seen[key]){ it.st='err'; it.msg='apare de două ori în fișier (rândul '+seen[key]+')'; return it; } seen[key]=o._n;
+    const ex=S.emps.find(e=>e.project===proj && F.norm(e.name)===F.norm(name)), f=cellTxt(o.loc)?F.findLoc(cellTxt(o.loc),cellTxt(o.county),near):{loc:null,note:''};
+    it.obj={id:ex?ex.id:F.uid(), project:proj, name, loc:f.loc||(ex?ex.loc||null:null), note:cellTxt(o.note)||(ex?ex.note||'':'')};
+    it.cells[1]=proj; if(f.loc) it.cells[2]=f.loc.name, it.cells[3]=f.loc.county;
+    if(ex) it.st='upd'; if(f.note){ it.warn=true; it.msg=f.note+(f.loc?'':'; se importă fără localitate'); } return it; });
+}
+function prepCars(data){
+  const adm=F.isAdmin(), seen={};
+  return data.map(o=>{ const plate=F.plateFmt(cellTxt(o.plate)), id=F.plateId(plate), it={n:o._n, cells:[plate,cellTxt(o.model),cellTxt(o.seats),cellTxt(o.itp)], st:'new', msg:''}, bad=m=>{ it.st='err'; it.msg=m; return it; };
+    if(id.length<3) return bad('lipsește numărul auto');
+    if(seen[id]) return bad('apare de două ori în fișier (rândul '+seen[id]+')'); seen[id]=o._n;
+    const ex=S.cars.find(c=>c.id===id), seats=toNum(o.seats), itp=toIso(o.itp);
+    if(seats!==null && !(seats>=1 && seats<=60)) return bad('număr de locuri neînțeles');
+    if(itp===null) return bad('data ITP neînțeleasă (folosește zz.ll.aaaa)');
+    const car={id, plate:ex?ex.plate:plate, model:cellTxt(o.model)||(ex?ex.model||'':''), seats:seats!==null?seats:(ex?ex.seats:7), itp:itp||(ex?ex.itp||'':''), note:cellTxt(o.note)||(ex?ex.note||'':'')};
+    it.cells[2]=String(car.seats); it.cells[3]=F.fmtDate(car.itp); it.obj={car}; if(ex) it.st='upd';
+    if(adm && ['km','unit','from','to','cost','card'].some(c=>cellTxt(o[c])!=='')){
+      const old=F.costOf(id)||{}, km=toNum(o.km), cost=toNum(o.cost), card=toNum(o.card), from=toIso(o.from), to=toIso(o.to), u=F.norm(cellTxt(o.unit));
+      if([km,cost,card].some(x=>x!==null && isNaN(x))) return bad('număr neînțeles în coloanele de contract');
+      if(from===null||to===null) return bad('dată de contract neînțeleasă (folosește zz.ll.aaaa)');
+      const k={kmContract:km!==null?km:(old.kmContract==null?null:old.kmContract), kmUnit:u?(u.indexOf('tot')===0?'total':'an'):(old.kmUnit||'an'), from:from||old.from||'', to:to||old.to||'', costMonth:cost!==null?cost:(old.costMonth==null?null:old.costMonth), cardLimit:card!==null?card:(old.cardLimit==null?null:old.cardLimit)};
+      if(k.from && k.to && k.to<k.from) return bad('sfârșitul contractului este înaintea începutului');
+      if(k.kmUnit==='total' && k.kmContract && !(k.from&&k.to)) return bad('km pe total cer și datele contractului');
+      it.obj.cost=k; it.cells.push(k.kmContract==null?'':F.num(k.kmContract)+' / '+k.kmUnit, (k.from||k.to)?F.fmtDate(k.from)+' – '+F.fmtDate(k.to):'', k.costMonth==null?'':F.num(k.costMonth), k.cardLimit==null?'':F.num(k.cardLimit));
+    } else if(adm) it.cells.push('','','','');
+    return it; });
+}
+function showImport(){
+  const im=ui.imp, ok=im.items.filter(i=>i.st!=='err'), nw=ok.filter(i=>i.st==='new').length, up=ok.length-nw, er=im.items.length-ok.length, wr=ok.filter(i=>i.warn).length;
+  const head=im.k==='emps'?['Nume','Proiect','Localitate','Județ']:['Nr auto','Marcă / model','Locuri','ITP'].concat(F.isAdmin()?['Km contractuali','Contract','Cost lunar','Limită card']:[]);
+  modalEl.innerHTML=`<div class="ov"><div class="modal" style="max-width:1100px"><div class="mh"><h2>Import ${im.k==='emps'?'angajați':'mașini'} – ${esc(im.name)}</h2><button class="x" data-act="closeModal">✕</button></div>
+    <div class="mb"><div class="bar"><span class="badge b-ok">${nw} noi</span><span class="badge b-pr">${up} actualizate</span>${wr?`<span class="badge b-warn">${wr} cu observații</span>`:''}${er?`<span class="badge b-bad">${er} cu erori – nu se importă</span>`:''}</div>
+      <div class="panel scroll" style="max-height:56vh"><table><thead><tr><th class="n">Rând</th>${head.map(h=>'<th>'+h+'</th>').join('')}<th>Rezultat</th></tr></thead><tbody>
+      ${im.items.map(i=>`<tr><td class="n">${i.n}</td>${head.map((h,c)=>'<td>'+esc(i.cells[c]||'')+'</td>').join('')}<td><span class="badge ${i.st==='err'?'b-bad':(i.warn?'b-warn':(i.st==='upd'?'b-pr':'b-ok'))}">${i.st==='err'?'eroare':(i.st==='upd'?'actualizare':'nou')}</span> <span class="small">${esc(i.msg)}</span></td></tr>`).join('')}
+      </tbody></table></div></div>
+    <div class="mf"><span class="small" style="flex:1">Nimic nu se salvează până nu apeși butonul de import.</span><button class="btn" data-act="closeModal">Renunță</button><button class="btn pri" data-act="doImport" ${ok.length?'':'disabled'}>Importă ${ok.length} ${ok.length===1?'rând':'rânduri'}</button></div></div></div>`;
+}
 
 /* ================= Utilizatori ================= */
 function viewUsers(){
@@ -561,6 +648,10 @@ const act={
     empRows().forEach(e=>{ const v=F.empVehicle(e.id); rows.push([e.name,e.project,e.loc?e.loc.name:'',e.loc?e.loc.county:'',v?v.plate:'',v?v.driver:'',e.note||'']); });
     download('angajati_'+F.today()+'.csv',rows); },
   reload(){ location.reload(); },
+  async tpl(t){ try{ await makeTemplate(t.dataset.k); }catch(e){ fail(e); } },
+  async doImport(t){ const im=ui.imp, ok=im.items.filter(i=>i.st!=='err').map(i=>i.obj); t.disabled=true; t.textContent='Se importă…';
+    try{ if(im.k==='emps') await DB.bulkEmps(ok); else await DB.bulkCars(ok); closeModal(); toast('Import terminat: '+ok.length+(ok.length===1?' rând.':' rânduri.')); }
+    catch(e){ t.disabled=false; t.textContent='Reîncearcă importul'; fail(e); } },
   newUser(){ openUser(null); },
   editUser(t){ openUser(t.dataset.id); },
   async saveUser(){
@@ -583,6 +674,7 @@ const act={
 };
 function onClick(e){ const t=e.target.closest('[data-act]'); if(!t || t.disabled || !t.dataset.act) return; const f=act[t.dataset.act]; if(f) f(t,e); }
 app.addEventListener('click',onClick); modalEl.addEventListener('click',onClick);
+app.addEventListener('change',e=>{ const t=e.target; if(t.dataset && t.dataset.imp){ const f=t.files[0]; t.value=''; importFile(t.dataset.imp,f); } });
 /* anunt de versiune noua: compara version.json de pe server cu versiunea incarcata */
 const updEl=$('#upd'); if(updEl) updEl.addEventListener('click',onClick);
 function checkVersion(){

@@ -93,6 +93,26 @@ F.searchLoc = function(q, near){
   return res.slice(0,8);
 };
 
+/* potrivirea unei localitati scrise intr-un fisier importat (nume exact, optional judet ca indicativ auto sau denumire) */
+F.COUNTY={alba:'AB',arad:'AR',arges:'AG',bacau:'BC',bihor:'BH','bistrita nasaud':'BN',botosani:'BT',brasov:'BV',braila:'BR',buzau:'BZ','caras severin':'CS',calarasi:'CL',cluj:'CJ',constanta:'CT',covasna:'CV',dambovita:'DB',dolj:'DJ',galati:'GL',giurgiu:'GR',gorj:'GJ',harghita:'HR',hunedoara:'HD',ialomita:'IL',iasi:'IS',ilfov:'IF',maramures:'MM',mehedinti:'MH',mures:'MS',neamt:'NT',olt:'OT',prahova:'PH','satu mare':'SM',salaj:'SJ',sibiu:'SB',suceava:'SV',teleorman:'TR',timis:'TM',tulcea:'TL',vaslui:'VS',valcea:'VL',vrancea:'VN',bucuresti:'B'};
+F.findLoc = function(name, county, near){
+  const n=F.norm(name); if(!n) return {loc:null, note:''};
+  const L=window.LOCALITATI||[]; if(!LOCN) LOCN=L.map(l=>F.norm(l[0]));
+  const c=String(county||'').trim(), codes=Object.values(F.COUNTY); let code='';
+  if(c){ const up=c.toUpperCase(); code=codes.includes(up)?up:(F.COUNTY[F.norm(c)]||'?'); }
+  let m=[]; for(let i=0;i<L.length;i++) if(LOCN[i]===n) m.push(L[i]);
+  if(!m.length) return {loc:null, note:'localitatea „'+name+'” nu a fost găsită'};
+  if(code){ const f=m.filter(l=>l[1]===code); if(!f.length) return {loc:null, note:code==='?'?'județul „'+c+'” nu a fost recunoscut':'„'+name+'” nu există în județul '+code}; m=f; }
+  const amb=m.length>1; if(amb && near) m.sort((a,b)=>F.hav(near,{lat:a[2],lng:a[3]})-F.hav(near,{lat:b[2],lng:b[3]}));
+  const l=m[0]; return {loc:{name:l[0],county:l[1],lat:l[2],lng:l[3]}, note:amb?'mai multe localități „'+l[0]+'”; am ales județul '+l[1]+(near?', cel mai aproape de depozit':''):''};
+};
+F.loadExcel = function(){
+  if(window.ExcelJS) return Promise.resolve();
+  if(!F._xl) F._xl=new Promise((res,rej)=>{ const sc=document.createElement('script'); sc.src='exceljs.min.js'+(window.APP_VERSION?'?v='+encodeURIComponent(window.APP_VERSION):'');
+    sc.onload=()=>res(); sc.onerror=()=>{ F._xl=null; rej(new Error('Nu am putut încărca biblioteca Excel (exceljs.min.js lipsește din repo?).')); }; document.body.appendChild(sc); });
+  return F._xl;
+};
+
 /* ---------- rute ---------- */
 F.route = async function(pts, key){
   F.routeError='';
@@ -208,6 +228,9 @@ const Local = {
   async deleteCar(id){ this.d.cars=(this.d.cars||[]).filter(x=>x.id!==id); this.d.costs=(this.d.costs||[]).filter(x=>x.id!==id); this.save(); this.push(); },
   async saveEmp(e){ this.d.emps=this.d.emps||[]; const i=this.d.emps.findIndex(x=>x.id===e.id); if(i>=0) this.d.emps[i]=e; else this.d.emps.push(e); this.save(); this.push(); },
   async deleteEmp(e){ this.d.emps=(this.d.emps||[]).filter(x=>x.id!==e.id); this.save(); this.push(); },
+  async bulkEmps(list){ this.d.emps=this.d.emps||[]; list.forEach(e=>{ const i=this.d.emps.findIndex(x=>x.id===e.id); if(i>=0) this.d.emps[i]=e; else this.d.emps.push(e); }); this.save(); this.push(); },
+  async bulkCars(list){ const up=(arr,x)=>{ const i=arr.findIndex(y=>y.id===x.id); if(i>=0) arr[i]=x; else arr.push(x); }; this.d.cars=this.d.cars||[]; this.d.costs=this.d.costs||[];
+    list.forEach(x=>{ up(this.d.cars,x.car); if(x.cost) up(this.d.costs,Object.assign({id:x.car.id},x.cost)); }); this.save(); this.push(); },
   async saveSettings(s){ this.d.settings=s; this.save(); this.push(); },
   async saveVehicle(v){ const i=this.d.vehicles.findIndex(x=>x.id===v.id); if(i>=0) this.d.vehicles[i]=v; else this.d.vehicles.push(v); this.save(); this.push(); },
   async deleteVehicle(v){ this.d.vehicles=this.d.vehicles.filter(x=>x.id!==v.id); this.save(); this.push(); },
@@ -330,6 +353,14 @@ const Fb = {
     else await ref.set(data);
   },
   async deleteEmp(e){ await this.fs.doc('projects/'+e.project+'/employees/'+e.id).delete(); },
+  // scriere in bloc; daca un lot este refuzat, se reia document cu document
+  async bulk(ops){
+    for(let i=0;i<ops.length;i+=200){ const part=ops.slice(i,i+200);
+      try{ const b=this.fs.batch(); part.forEach(o=>b.set(this.fs.doc(o[0]),o[1])); await b.commit(); }
+      catch(e){ for(const o of part) await this.fs.doc(o[0]).set(o[1]); } }
+  },
+  async bulkEmps(list){ await this.bulk(list.map(e=>{ const d=Object.assign({}, e); delete d.id; return ['projects/'+e.project+'/employees/'+e.id, d]; })); },
+  async bulkCars(list){ const ops=[]; list.forEach(x=>{ const d=Object.assign({}, x.car); delete d.id; ops.push(['cars/'+x.car.id, d]); if(x.cost) ops.push(['carCosts/'+x.car.id, x.cost]); }); await this.bulk(ops); },
   async saveUser(u,pin){
     const b=this.fs.batch();
     b.set(this.fs.doc('users/'+u.id), {name:u.name, role:u.role, projects:u.projects||[], active:u.active!==false});
