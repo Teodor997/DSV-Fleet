@@ -94,10 +94,11 @@ F.searchLoc = function(q, near){
 
 /* ---------- rute ---------- */
 F.route = async function(pts, key){
+  F.routeError='';
   const finish=(coords, meters, secs, src)=>({ km:(meters||0)/1000, min:(secs||0)/60, geom:F.encodePoly(F.simplify(coords.map(c=>[c[1],c[0]]),0.00012)), src });
   if(key){
     try{
-      const r=await fetch('https://api.openrouteservice.org/v2/directions/driving-car/geojson',{ method:'POST',
+      const r=await fetch('https://api.heigit.org/openrouteservice/v2/directions/driving-car/geojson',{ method:'POST',
         headers:{'Authorization':key,'Content-Type':'application/json'},
         body:JSON.stringify({coordinates:pts.map(p=>[p.lng,p.lat]), radiuses:pts.map(()=>-1), instructions:false}) });
       if(!r.ok) throw new Error('openrouteservice a răspuns cu eroarea '+r.status);
