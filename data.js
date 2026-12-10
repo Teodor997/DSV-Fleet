@@ -119,22 +119,22 @@ F.route = async function(pts, key){
 /* ordinea cea mai scurta a opririlor; daca ultima oprire este depozitul, ramane la capat */
 F.bestOrder = function(stops){
   if(stops.length<3) return stops.slice();
-  const fixedEnd = !!stops[stops.length-1].depot;
-  const mov = fixedEnd ? stops.slice(0,-1) : stops.slice(), end = fixedEnd ? stops[stops.length-1] : null;
+  const first = stops[0].start ? stops[0] : null, last = stops[stops.length-1].depot ? stops[stops.length-1] : null;
+  const mov = stops.filter(s=>s!==first && s!==last);
+  if(mov.length<2) return stops.slice();
   const len = arr => { let s=0; for(let i=1;i<arr.length;i++) s+=F.hav(arr[i-1],arr[i]); return s; };
+  const wrap = arr => (first?[first]:[]).concat(arr, last?[last]:[]);
+  const greedy = (from,pool) => { const left=pool.slice(), path=[]; let cur=from;
+    while(left.length){ let bi=0, bd=Infinity; left.forEach((x,i)=>{ const d=F.hav(cur,x); if(d<bd){ bd=d; bi=i; } }); cur=left.splice(bi,1)[0]; path.push(cur); } return path; };
   let best=null, bl=Infinity;
   if(mov.length<=8){
-    const perm=(arr,k)=>{ if(k===arr.length){ const c=end?arr.concat([end]):arr, l=len(c); if(l<bl){ bl=l; best=c.slice(); } return; }
+    const perm=(arr,k)=>{ if(k===arr.length){ const c=wrap(arr), l=len(c); if(l<bl){ bl=l; best=c; } return; }
       for(let i=k;i<arr.length;i++){ [arr[k],arr[i]]=[arr[i],arr[k]]; perm(arr,k+1); [arr[k],arr[i]]=[arr[i],arr[k]]; } };
     perm(mov.slice(),0);
-  }else{
-    const starts = end ? [end] : mov;
-    for(const st of starts){
-      const left=mov.filter(x=>x!==st), path=[st]; let cur=st;
-      while(left.length){ let bi=0, bd=Infinity; left.forEach((x,i)=>{ const d=F.hav(cur,x); if(d<bd){ bd=d; bi=i; } }); cur=left.splice(bi,1)[0]; path.push(cur); }
-      path.reverse(); const l=len(path); if(l<bl){ bl=l; best=path; }
-    }
   }
+  else if(first) best=wrap(greedy(first,mov));
+  else if(last) best=wrap(greedy(last,mov).reverse());
+  else for(const st of mov){ const p=[st].concat(greedy(st,mov.filter(x=>x!==st))), l=len(p); if(l<bl){ bl=l; best=p; } }
   return best;
 };
 
@@ -151,7 +151,9 @@ F.isAdmin = () => !!S.user && S.user.role==='admin';
 /* ---------- calcule pe masina ---------- */
 F.occupied = v => (v.passengers||[]).length + (S.settings.driverSeat?1:0);
 F.freeSeats = v => (Number(v.seats)||0) - F.occupied(v);
-F.kmYear = v => (Number(v.routeKm)||0) * (Number(v.tripsPerDay)||0) * (Number(S.settings.workDays)||0);
+// o cursa = tur-retur: traseul parcurs dus si intors
+F.trips = v => (v.roundTrips==null || v.roundTrips==='') ? 1 : (Number(v.roundTrips)||0);
+F.kmYear = v => (Number(v.routeKm)||0) * 2 * F.trips(v) * (Number(S.settings.workDays)||0);
 F.itpStatus = v => { const d=F.daysTo(v.itp); if(d==null) return {cls:'b-bad', txt:'lipsă'}; return {cls: d<7?'b-bad':(d<=30?'b-warn':'b-ok'), txt:F.fmtDate(v.itp), days:d}; };
 F.vehicleStats = function(v){
   const ls=S.logs.filter(l=>l.vehicleId===v.id).sort((a,b)=> a.date<b.date?-1:a.date>b.date?1:(a.odo-b.odo));
@@ -168,7 +170,7 @@ F.vehicleStats = function(v){
 
 /* ---------- strat de date: DEMO (localStorage) ---------- */
 const pub = u => ({ id:u.id, name:u.name, role:u.role, projects:u.projects||[], active:u.active!==false });
-const KEY='dsv-fleet-demo-v1';
+const KEY='dsv-fleet-demo-v2';
 const Local = {
   d:null,
   save(){ try{ localStorage.setItem(KEY, JSON.stringify(this.d)); }catch(e){} },
@@ -198,7 +200,8 @@ function seedDemo(){
     const stops=names.map(n=>loc(n[0],n[1])).filter(Boolean).concat([Object.assign({},dep)]);
     const passengers=[]; stops.slice(0,-1).forEach((s,i)=>passengers.push({name:'Pasager '+plate.slice(-3)+'-'+(i+1), stop:s.name+'|'+s.county}));
     let km=0; for(let i=1;i<stops.length;i++) km+=F.hav(stops[i-1],stops[i]); km*=1.3;
-    return { id:F.uid(), project, plate, driver, seats:7, program, itp, tripsPerDay:2, passengers, stops, routeKm:km, routeMin:km/45*60,
+    if(stops.length>1) stops[0].start=true;
+    return { id:F.uid(), project, plate, driver, seats:7, program, itp, roundTrips:1, passengers, stops, routeKm:km, routeMin:km/45*60,
       routeGeom:F.encodePoly(stops.map(s=>[s.lat,s.lng])), routeSrc:'demo', note:'' };
   };
   const plus=n=>{ const d=new Date(); d.setDate(d.getDate()+n); return F.iso(d); };
