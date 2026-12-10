@@ -2,7 +2,7 @@
 (function(){
 'use strict';
 const F = window.F = {};
-const S = F.state = { user:null, users:[], settings:null, vehicles:[], logs:[], cars:[], costs:[], emps:[], carsLoaded:false };
+const S = F.state = { user:null, users:[], settings:null, vehicles:[], logs:[], cars:[], costs:[], emps:[], fuel:[], carsLoaded:false };
 F.onData = function(){};
 F.onKick = function(){};
 F.LOG_DAYS = 120; // cate zile de citiri km se incarca la deschidere (tine consumul de citiri Firestore sub control)
@@ -74,7 +74,7 @@ F.simplify = function(pts, tol){
   return pts.filter((p,i)=>keep[i]);
 };
 
-F.defSettings = () => ({ title:'DSV Fleet', projects:['ADR','LCW','TC'], depot:{name:'DBS',lat:null,lng:null}, workDays:250, driverSeat:true, orsKey:'' });
+F.defSettings = () => ({ title:'DSV Fleet', projects:['ADR','LCW','TC'], depot:{name:'DBS',lat:null,lng:null}, workDays:250, driverSeat:true, orsKey:'', fuelPrice:7.5, defCons:9, monthDays:{} });
 
 /* ---------- localitati ---------- */
 let LOCN=null;
@@ -181,8 +181,16 @@ F.canEditCars = () => !!S.user && (S.user.role==='admin' || S.user.role==='opera
 F.carVehicles = car => S.vehicles.filter(v=>F.plateId(v.plate)===car.id);
 F.kmContractYear = c => { if(!c || !(Number(c.kmContract)>0)) return null; if(c.kmUnit!=='total') return Number(c.kmContract);
   if(!c.from || !c.to) return null; const days=(new Date(c.to)-new Date(c.from))/86400000; return days>0 ? Number(c.kmContract)/(days/365.25) : null; };
-F.fuelThisMonth = car => { const ym=F.today().slice(0,7), ids=F.carVehicles(car).map(v=>v.id);
-  return S.logs.filter(l=>ids.includes(l.vehicleId) && String(l.date).slice(0,7)===ym).reduce((s,l)=>s+(Number(l.cost)||0),0); };
+/* costuri: carburant estimat din ruta si zilele lucratoare ale lunii, carburant real din fisierul lunar de alimentari */
+F.weekdays = ym => { const p=ym.split('-').map(Number); let n=0; for(let dd=1;dd<=31;dd++){ const t=new Date(Date.UTC(p[0],p[1]-1,dd)); if(t.getUTCMonth()!==p[1]-1) break; const w=t.getUTCDay(); if(w>0&&w<6) n++; } return n; };
+F.monthDays = ym => { const m=(S.settings.monthDays||{})[ym]; return (m!=null&&m!=='')?Number(m):F.weekdays(ym); };
+F.carCons = car => Number(car.cons)||Number(S.settings.defCons)||0;
+F.carKmMonth = (car,ym) => F.carVehicles(car).reduce((s,v)=>s+(Number(v.routeKm)||0)*2*F.trips(v),0)*F.monthDays(ym);
+F.fuelEst = (car,ym) => F.carKmMonth(car,ym)*F.carCons(car)/100*(Number(S.settings.fuelPrice)||0);
+F.fuelReal = (car,ym) => { const f=S.fuel.find(x=>x.carId===car.id && x.month===ym); if(f) return {cost:Number(f.cost)||0, liters:Number(f.liters)||0, n:(f.items||[]).length, src:'fișier', doc:f};
+  const ids=F.carVehicles(car).map(v=>v.id), ls=S.logs.filter(l=>ids.includes(l.vehicleId) && String(l.date).slice(0,7)===ym && (Number(l.cost)||Number(l.liters)));
+  return ls.length?{cost:ls.reduce((s,l)=>s+(Number(l.cost)||0),0), liters:ls.reduce((s,l)=>s+(Number(l.liters)||0),0), n:ls.length, src:'manual'}:{cost:0, liters:0, n:0, src:''}; };
+F.fuelThisMonth = car => F.fuelReal(car, F.today().slice(0,7)).cost;
 F.empVehicle = id => S.vehicles.find(v=>v.driverEmpId===id || (v.passengers||[]).some(p=>p.empId===id)) || null;
 // masina unui angajat: sofer pe o ruta, pasager pe o ruta sau sofer implicit al unei masini din registru
 F.empCar = id => { const v=F.empVehicle(id); if(v) return {plate:v.plate, driver:v.driver, role:v.driverEmpId===id?'șofer':'pasager', v};
@@ -210,7 +218,7 @@ F.vehicleStats = function(v){
 
 /* ---------- strat de date: DEMO (localStorage) ---------- */
 const pub = u => ({ id:u.id, name:u.name, role:u.role, projects:u.projects||[], active:u.active!==false });
-const KEY='dsv-fleet-demo-v3';
+const KEY='dsv-fleet-demo-v4';
 const Local = {
   d:null,
   save(){ try{ localStorage.setItem(KEY, JSON.stringify(this.d)); }catch(e){} },
@@ -226,12 +234,14 @@ const Local = {
   push(){ S.settings=Object.assign(F.defSettings(), this.d.settings); S.users=this.d.users.map(pub);
     const me=S.users.find(u=>S.user && u.id===S.user.id); if(me) S.user=me;
     const vis=F.visibleProjects(); S.vehicles=this.d.vehicles.filter(v=>vis.includes(v.project)); S.logs=this.d.logs.filter(l=>vis.includes(l.project));
-    S.cars=(this.d.cars||[]).slice(); S.costs=F.isAdmin()?(this.d.costs||[]).slice():[]; S.emps=(this.d.emps||[]).filter(e=>vis.includes(e.project)); S.carsLoaded=true; F.onData(); },
+    S.cars=(this.d.cars||[]).slice(); S.costs=F.isAdmin()?(this.d.costs||[]).slice():[]; S.fuel=F.isAdmin()?(this.d.fuel||[]).slice():[]; S.emps=(this.d.emps||[]).filter(e=>vis.includes(e.project)); S.carsLoaded=true; F.onData(); },
   async saveCar(car,cost){ const up=(arr,x)=>{ const i=arr.findIndex(y=>y.id===x.id); if(i>=0) arr[i]=x; else arr.push(x); };
     this.d.cars=this.d.cars||[]; this.d.costs=this.d.costs||[]; up(this.d.cars,car); if(cost) up(this.d.costs,Object.assign({id:car.id},cost)); this.save(); this.push(); },
   async deleteCar(id){ this.d.cars=(this.d.cars||[]).filter(x=>x.id!==id); this.d.costs=(this.d.costs||[]).filter(x=>x.id!==id); this.save(); this.push(); },
   async saveEmp(e){ this.d.emps=this.d.emps||[]; const i=this.d.emps.findIndex(x=>x.id===e.id); if(i>=0) this.d.emps[i]=e; else this.d.emps.push(e); this.save(); this.push(); },
   async deleteEmp(e){ this.d.emps=(this.d.emps||[]).filter(x=>x.id!==e.id); this.save(); this.push(); },
+  async saveFuel(docs){ this.d.fuel=this.d.fuel||[]; docs.forEach(x=>{ const i=this.d.fuel.findIndex(y=>y.id===x.id); if(i>=0) this.d.fuel[i]=x; else this.d.fuel.push(x); }); this.save(); this.push(); },
+  async deleteFuel(id){ this.d.fuel=(this.d.fuel||[]).filter(x=>x.id!==id); this.save(); this.push(); },
   async bulkEmps(list){ this.d.emps=this.d.emps||[]; list.forEach(e=>{ const i=this.d.emps.findIndex(x=>x.id===e.id); if(i>=0) this.d.emps[i]=e; else this.d.emps.push(e); }); this.save(); this.push(); },
   async bulkCars(list){ const up=(arr,x)=>{ const i=arr.findIndex(y=>y.id===x.id); if(i>=0) arr[i]=x; else arr.push(x); }; this.d.cars=this.d.cars||[]; this.d.costs=this.d.costs||[];
     list.forEach(x=>{ up(this.d.cars,x.car); if(x.cost) up(this.d.costs,Object.assign({id:x.car.id},x.cost)); }); this.save(); this.push(); },
@@ -274,7 +284,11 @@ function seedDemo(){
   cars.push({id:'B004DEM', plate:'B 004 DEM', model:'Microbuz demo', seats:9, itp:plus(200), note:'fără rută'});
   const costs=[{id:'B001DEM', kmContract:120000, kmUnit:'total', from:plus(-365), to:plus(730), costMonth:3200, cardLimit:2500},
                {id:'B002DEM', kmContract:20000, kmUnit:'an', from:plus(-700), to:plus(60), costMonth:2900, cardLimit:1800}];
-  return { users, settings:s, vehicles, logs, cars, costs, emps, session:null };
+  const pm=(()=>{ const t=new Date(); t.setDate(1); t.setMonth(t.getMonth()-1); return F.iso(t).slice(0,7); })();
+  const fuel=[{id:'B001DEM_'+pm, carId:'B001DEM', month:pm, liters:455, cost:3410, items:[{date:pm+'-04',liters:150,cost:1125,odo:118200,note:''},{date:pm+'-14',liters:152,cost:1140,odo:119050,note:''},{date:pm+'-25',liters:153,cost:1145,odo:119900,note:''}]},
+              {id:'B002DEM_'+pm, carId:'B002DEM', month:pm, liters:118, cost:890, items:[{date:pm+'-09',liters:60,cost:452,odo:null,note:''},{date:pm+'-22',liters:58,cost:438,odo:null,note:''}]}];
+  emps.forEach((e,i)=>{ e.program=i%3===2?'06:00 - 14:30':'08:30 - 17:00'; });
+  return { users, settings:s, vehicles, logs, cars, costs, emps, fuel, session:null };
 }
 
 /* ---------- strat de date: FIREBASE ---------- */
@@ -306,7 +320,7 @@ const Fb = {
     const u=(await this.listUsers()).find(x=>x.id===s.data().userId); return u && u.active ? u : null;
   },
   async logout(){ this.stop(); try{ await this.fs.doc('sessions/'+this.me()).delete(); }catch(e){} },
-  stop(){ this.un.concat(this.pun).forEach(f=>f()); if(this.cun) this.cun(); this.cun=null; this.ckey=null; this.un=[]; this.pun=[]; this.pkey=null; this.pv={}; this.pl={}; this.pe={}; S.cars=[]; S.costs=[]; S.emps=[]; S.carsLoaded=false; },
+  stop(){ this.un.concat(this.pun).forEach(f=>f()); if(this.cun) this.cun(); this.cun=null; this.ckey=null; this.un=[]; this.pun=[]; this.pkey=null; this.pv={}; this.pl={}; this.pe={}; S.cars=[]; S.costs=[]; S.emps=[]; S.fuel=[]; S.carsLoaded=false; },
   watch(){
     this.stop();
     const err=e=>{ console.error(e); F.onError && F.onError(e); };
@@ -320,8 +334,12 @@ const Fb = {
   },
   // datele de contract se citesc doar de administratori
   subCosts(){
-    const key=F.isAdmin()?'a':''; if(key===this.ckey) return; this.ckey=key; if(this.cun){ this.cun(); this.cun=null; } S.costs=[];
-    if(key) this.cun=this.fs.collection('carCosts').onSnapshot(q=>{ S.costs=q.docs.map(d=>Object.assign({}, d.data(), {id:d.id})); F.onData(); }, e=>{ console.error(e); F.onError && F.onError(e); });
+    const key=F.isAdmin()?'a':''; if(key===this.ckey) return; this.ckey=key; if(this.cun){ this.cun(); this.cun=null; } S.costs=[]; S.fuel=[];
+    if(!key) return; const err=e=>{ console.error(e); F.onError && F.onError(e); };
+    const t=new Date(); t.setDate(1); t.setMonth(t.getMonth()-13); const from=F.iso(t).slice(0,7);
+    const u1=this.fs.collection('carCosts').onSnapshot(q=>{ S.costs=q.docs.map(d=>Object.assign({}, d.data(), {id:d.id})); F.onData(); }, err);
+    const u2=this.fs.collection('carFuel').where('month','>=',from).onSnapshot(q=>{ S.fuel=q.docs.map(d=>Object.assign({}, d.data(), {id:d.id})); F.onData(); }, err);
+    this.cun=()=>{ u1(); u2(); };
   },
   sub(){
     const vis=F.visibleProjects(), key=vis.join('|'); if(key===this.pkey) return;
@@ -363,6 +381,8 @@ const Fb = {
       try{ const b=this.fs.batch(); part.forEach(o=>b.set(this.fs.doc(o[0]),o[1])); await b.commit(); }
       catch(e){ for(const o of part) await this.fs.doc(o[0]).set(o[1]); } }
   },
+  async saveFuel(docs){ await this.bulk(docs.map(x=>{ const o=Object.assign({}, x); delete o.id; return ['carFuel/'+x.id, o]; })); },
+  async deleteFuel(id){ await this.fs.doc('carFuel/'+id).delete(); },
   async bulkEmps(list){ await this.bulk(list.map(e=>{ const d=Object.assign({}, e); delete d.id; return ['projects/'+e.project+'/employees/'+e.id, d]; })); },
   async bulkCars(list){ const ops=[]; list.forEach(x=>{ const d=Object.assign({}, x.car); delete d.id; ops.push(['cars/'+x.car.id, d]); if(x.cost) ops.push(['carCosts/'+x.car.id, x.cost]); }); await this.bulk(ops); },
   async saveUser(u,pin){
