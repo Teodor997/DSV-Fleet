@@ -34,14 +34,14 @@ async function showLogin(){
 function renderLogin(msg){
   const demo=F.mode==='demo';
   if(!ui.setup){
-    app.innerHTML=`<div class="login"><h2>Prima pornire</h2><p class="small">Creează contul de administrator. El va adăuga apoi ceilalți utilizatori.</p>
+    app.innerHTML=`<div class="login"><div class="brand dark" role="img" aria-label="DSV Fleet"><span class="lg"></span><span class="fl">Fleet</span></div><h2>Prima pornire</h2><p class="small">Creează contul de administrator. El va adăuga apoi ceilalți utilizatori.</p>
       <div class="fld"><label>Nume</label><input type="text" id="bName" autocomplete="off"></div>
       <div class="fld"><label>PIN (4–6 cifre)</label><input type="password" id="bPin" class="pin" inputmode="numeric" maxlength="6" autocomplete="off"></div>
       <div class="fld"><label>Repetă PIN</label><input type="password" id="bPin2" class="pin" inputmode="numeric" maxlength="6" autocomplete="off"></div>
       <button class="btn pri" data-act="bootstrap" style="width:100%">Creează administratorul</button><div class="err">${esc(msg||'')}</div></div>`;
     return;
   }
-  app.innerHTML=`<div class="login"><h2>DSV Fleet</h2><p class="small">Alege-ți numele și introdu PIN-ul.</p>
+  app.innerHTML=`<div class="login"><div class="brand dark" role="img" aria-label="DSV Fleet"><span class="lg"></span><span class="fl">Fleet</span></div><p class="small">Alege-ți numele și introdu PIN-ul.</p>
     ${demo?'<div class="hint"><b>Mod demo</b> – date de probă, păstrate doar în acest browser. PIN-uri: Administrator 1234 · Operator LCW 1111 · Vizualizare 2222.</div>':''}
     <div class="ulist">${ui.users.map(u=>`<button data-act="pickUser" data-id="${esc(u.id)}" class="${ui.loginUser===u.id?'on':''}"><span>${esc(u.name)}</span><span class="small">${ROLE[u.role]||''}</span></button>`).join('')||'<div class="small">Nu există utilizatori activi.</div>'}</div>
     ${ui.loginUser?`<div class="fld"><label>PIN</label><input type="password" id="pin" class="pin" inputmode="numeric" maxlength="6" autocomplete="off"></div>
@@ -61,11 +61,13 @@ function render(){
   const vis=F.visibleProjects(), u=S.user, lim=u.role!=='admin' && u.projects && u.projects.length;
   document.title=S.settings.title||'DSV Fleet';
   if(fleetMap){ kill(fleetMap); fleetMap=null; } if(setMap){ kill(setMap); setMap=null; }
-  app.innerHTML=`<div class="top"><h1>${esc(S.settings.title||'DSV Fleet')}</h1>
-    <div class="tabs">${tabs.map(t=>`<button data-act="tab" data-v="${t[0]}" class="${ui.view===t[0]?'on':''}">${t[1]}</button>`).join('')}</div>
-    <div class="who"><span><b>${esc(u.name)}</b> · ${ROLE[u.role]}${lim?' · '+esc(vis.join(', ')):''}</span><button class="btn ghost sm" data-act="logout">Ieșire</button></div></div>
+  app.innerHTML=`<div class="frame"><div class="top"><h1>${esc((tabs.find(t=>t[0]===ui.view)||[])[1]||'')}</h1>
+    <div class="brand" role="img" aria-label="DSV Fleet"><span class="lg"></span><span class="fl">Fleet</span></div></div>
     ${F.mode==='demo'?'<div class="demo"><b>Mod demo</b> – datele se păstrează doar în acest browser. Aplicația devine comună și online după completarea <code>config.js</code> (vezi SETUP.md).</div>':''}
-    <main id="view"></main>`;
+    <div class="shell"><nav class="menu">
+      <div class="tabs">${tabs.map(t=>`<button data-act="tab" data-v="${t[0]}" class="${ui.view===t[0]?'on':''}">${t[1]}</button>`).join('')}</div>
+      <div class="who"><span><b>${esc(u.name)}</b><br>${ROLE[u.role]}${lim?' · '+esc(vis.join(', ')):''}</span><button class="btn" data-act="logout">Ieșire</button></div>
+    </nav><main id="view"></main></div></div>`;
   ({flota:viewFlota, harta:viewHarta, km:viewKm, users:viewUsers, setari:viewSetari})[ui.view]();
   ui.drawn=ui.view;
 }
