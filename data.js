@@ -2,7 +2,7 @@
 (function(){
 'use strict';
 const F = window.F = {};
-const S = F.state = { user:null, users:[], settings:null, vehicles:[], logs:[] };
+const S = F.state = { user:null, users:[], settings:null, vehicles:[], logs:[], cars:[], costs:[], emps:[], carsLoaded:false };
 F.onData = function(){};
 F.onKick = function(){};
 F.LOG_DAYS = 120; // cate zile de citiri km se incarca la deschidere (tine consumul de citiri Firestore sub control)
@@ -88,7 +88,8 @@ F.searchLoc = function(q, near){
     if(rank<0) continue;
     const l=L[i]; res.push({name:l[0], county:l[1], lat:l[2], lng:l[3], rank, dist: near?F.hav(near,{lat:l[2],lng:l[3]}):0});
   }
-  res.sort((a,b)=> (Math.min(a.rank,1)-Math.min(b.rank,1)) || (near ? a.dist-b.dist : 0) || a.rank-b.rank || a.name.localeCompare(b.name,'ro'));
+  const cl=r=>r.rank<=1?0:1;
+  res.sort((a,b)=> (cl(a)-cl(b)) || (near ? a.dist-b.dist : 0) || a.rank-b.rank || a.name.localeCompare(b.name,'ro'));
   return res.slice(0,8);
 };
 
@@ -149,12 +150,27 @@ F.canEditAny = () => !!S.user && (S.user.role==='admin' || (S.user.role==='opera
 F.isAdmin = () => !!S.user && S.user.role==='admin';
 
 /* ---------- calcule pe masina ---------- */
+/* registrul de masini: legatura cu flota se face prin numarul auto */
+F.plateId = p => String(p||'').toUpperCase().replace(/[^A-Z0-9]/g,'');
+F.plateFmt = p => String(p||'').toUpperCase().replace(/\s+/g,' ').trim();
+F.carOf = v => { const id=F.plateId(v.plate); return id ? S.cars.find(c=>c.id===id) : null; };
+F.seatsOf = v => { const c=F.carOf(v); return Number(c?c.seats:v.seats)||0; };
+F.itpOf = v => { const c=F.carOf(v); return (c?c.itp:v.itp)||''; };
+F.costOf = id => S.costs.find(c=>c.id===id) || null;
+F.canEditCars = () => !!S.user && (S.user.role==='admin' || S.user.role==='operator');
+F.carVehicles = car => S.vehicles.filter(v=>F.plateId(v.plate)===car.id);
+F.kmContractYear = c => { if(!c || !(Number(c.kmContract)>0)) return null; if(c.kmUnit!=='total') return Number(c.kmContract);
+  if(!c.from || !c.to) return null; const days=(new Date(c.to)-new Date(c.from))/86400000; return days>0 ? Number(c.kmContract)/(days/365.25) : null; };
+F.fuelThisMonth = car => { const ym=F.today().slice(0,7), ids=F.carVehicles(car).map(v=>v.id);
+  return S.logs.filter(l=>ids.includes(l.vehicleId) && String(l.date).slice(0,7)===ym).reduce((s,l)=>s+(Number(l.cost)||0),0); };
+F.empVehicle = id => S.vehicles.find(v=>(v.passengers||[]).some(p=>p.empId===id)) || null;
 F.occupied = v => (v.passengers||[]).length + (S.settings.driverSeat?1:0);
-F.freeSeats = v => (Number(v.seats)||0) - F.occupied(v);
+F.freeSeats = v => F.seatsOf(v) - F.occupied(v);
 // o cursa = tur-retur: traseul parcurs dus si intors
 F.trips = v => (v.roundTrips==null || v.roundTrips==='') ? 1 : (Number(v.roundTrips)||0);
 F.kmYear = v => (Number(v.routeKm)||0) * 2 * F.trips(v) * (Number(S.settings.workDays)||0);
-F.itpStatus = v => { const d=F.daysTo(v.itp); if(d==null) return {cls:'b-bad', txt:'lipsă'}; return {cls: d<7?'b-bad':(d<=30?'b-warn':'b-ok'), txt:F.fmtDate(v.itp), days:d}; };
+F.itpBadge = iso => { const d=F.daysTo(iso); if(d==null) return {cls:'b-bad', txt:'lipsă'}; return {cls: d<7?'b-bad':(d<=30?'b-warn':'b-ok'), txt:F.fmtDate(iso), days:d}; };
+F.itpStatus = v => F.itpBadge(F.itpOf(v));
 F.vehicleStats = function(v){
   const ls=S.logs.filter(l=>l.vehicleId===v.id).sort((a,b)=> a.date<b.date?-1:a.date>b.date?1:(a.odo-b.odo));
   const r={ n:ls.length, lastOdo:null, lastDate:null, kmMonth:null, cons:null, cost:0, estMonth:F.kmYear(v)/12 };
@@ -170,7 +186,7 @@ F.vehicleStats = function(v){
 
 /* ---------- strat de date: DEMO (localStorage) ---------- */
 const pub = u => ({ id:u.id, name:u.name, role:u.role, projects:u.projects||[], active:u.active!==false });
-const KEY='dsv-fleet-demo-v2';
+const KEY='dsv-fleet-demo-v3';
 const Local = {
   d:null,
   save(){ try{ localStorage.setItem(KEY, JSON.stringify(this.d)); }catch(e){} },
@@ -185,7 +201,13 @@ const Local = {
   stop(){},
   push(){ S.settings=Object.assign(F.defSettings(), this.d.settings); S.users=this.d.users.map(pub);
     const me=S.users.find(u=>S.user && u.id===S.user.id); if(me) S.user=me;
-    const vis=F.visibleProjects(); S.vehicles=this.d.vehicles.filter(v=>vis.includes(v.project)); S.logs=this.d.logs.filter(l=>vis.includes(l.project)); F.onData(); },
+    const vis=F.visibleProjects(); S.vehicles=this.d.vehicles.filter(v=>vis.includes(v.project)); S.logs=this.d.logs.filter(l=>vis.includes(l.project));
+    S.cars=(this.d.cars||[]).slice(); S.costs=F.isAdmin()?(this.d.costs||[]).slice():[]; S.emps=(this.d.emps||[]).filter(e=>vis.includes(e.project)); S.carsLoaded=true; F.onData(); },
+  async saveCar(car,cost){ const up=(arr,x)=>{ const i=arr.findIndex(y=>y.id===x.id); if(i>=0) arr[i]=x; else arr.push(x); };
+    this.d.cars=this.d.cars||[]; this.d.costs=this.d.costs||[]; up(this.d.cars,car); if(cost) up(this.d.costs,Object.assign({id:car.id},cost)); this.save(); this.push(); },
+  async deleteCar(id){ this.d.cars=(this.d.cars||[]).filter(x=>x.id!==id); this.d.costs=(this.d.costs||[]).filter(x=>x.id!==id); this.save(); this.push(); },
+  async saveEmp(e){ this.d.emps=this.d.emps||[]; const i=this.d.emps.findIndex(x=>x.id===e.id); if(i>=0) this.d.emps[i]=e; else this.d.emps.push(e); this.save(); this.push(); },
+  async deleteEmp(e){ this.d.emps=(this.d.emps||[]).filter(x=>x.id!==e.id); this.save(); this.push(); },
   async saveSettings(s){ this.d.settings=s; this.save(); this.push(); },
   async saveVehicle(v){ const i=this.d.vehicles.findIndex(x=>x.id===v.id); if(i>=0) this.d.vehicles[i]=v; else this.d.vehicles.push(v); this.save(); this.push(); },
   async deleteVehicle(v){ this.d.vehicles=this.d.vehicles.filter(x=>x.id!==v.id); this.save(); this.push(); },
@@ -195,13 +217,15 @@ const Local = {
 };
 function seedDemo(){
   const loc=(name,county)=>{ const l=(window.LOCALITATI||[]).find(x=>x[0]===name && x[1]===county); return l?{name:l[0],county:l[1],lat:l[2],lng:l[3]}:null; };
-  const dep={name:'DBS',county:'',lat:44.4584,lng:25.9733,depot:true};
+  const dep={name:'DBS',county:'',lat:44.4584,lng:25.9733,depot:true}, emps=[], cars=[];
   const mk=(project,plate,driver,program,itp,names)=>{
     const stops=names.map(n=>loc(n[0],n[1])).filter(Boolean).concat([Object.assign({},dep)]);
-    const passengers=[]; stops.slice(0,-1).forEach((s,i)=>passengers.push({name:'Pasager '+plate.slice(-3)+'-'+(i+1), stop:s.name+'|'+s.county}));
+    const passengers=[]; stops.slice(0,-1).forEach((s,i)=>{ const e={id:F.uid(), project, name:'Angajat '+plate.slice(2,5)+'-'+(i+1), loc:{name:s.name,county:s.county,lat:s.lat,lng:s.lng}, note:''};
+      emps.push(e); passengers.push({name:e.name, empId:e.id, stop:s.name+'|'+s.county}); });
+    cars.push({id:F.plateId(plate), plate, model:'Microbuz demo', seats:7, itp, note:''});
     let km=0; for(let i=1;i<stops.length;i++) km+=F.hav(stops[i-1],stops[i]); km*=1.3;
     if(stops.length>1) stops[0].start=true;
-    return { id:F.uid(), project, plate, driver, seats:7, program, itp, roundTrips:1, passengers, stops, routeKm:km, routeMin:km/45*60,
+    return { id:F.uid(), project, plate, driver, program, roundTrips:1, passengers, stops, routeKm:km, routeMin:km/45*60,
       routeGeom:F.encodePoly(stops.map(s=>[s.lat,s.lng])), routeSrc:'demo', note:'' };
   };
   const plus=n=>{ const d=new Date(); d.setDate(d.getDate()+n); return F.iso(d); };
@@ -219,7 +243,11 @@ function seedDemo(){
     {id:F.uid(),vehicleId:v0.id,project:'ADR',date:plus(-30),odo:120000,liters:null,cost:null,note:'citire inițială',by:'demo'},
     {id:F.uid(),vehicleId:v0.id,project:'ADR',date:plus(-15),odo:121650,liters:140,cost:1050,note:'',by:'demo'},
     {id:F.uid(),vehicleId:v0.id,project:'ADR',date:plus(-1),odo:123240,liters:132,cost:990,note:'',by:'demo'}];
-  return { users, settings:s, vehicles, logs, session:null };
+  [['LCW','Angajat fără mașină 1','Tărtășești','DB'],['LCW','Angajat fără mașină 2','Joița','GR'],['ADR','Angajat fără mașină 3','Ghimpați','DB']].forEach(a=>{ const l=loc(a[2],a[3]); emps.push({id:F.uid(), project:a[0], name:a[1], loc:l, note:''}); });
+  cars.push({id:'B004DEM', plate:'B 004 DEM', model:'Microbuz demo', seats:9, itp:plus(200), note:'fără rută'});
+  const costs=[{id:'B001DEM', kmContract:120000, kmUnit:'total', from:plus(-365), to:plus(730), costMonth:3200, cardLimit:2500},
+               {id:'B002DEM', kmContract:20000, kmUnit:'an', from:plus(-700), to:plus(60), costMonth:2900, cardLimit:1800}];
+  return { users, settings:s, vehicles, logs, cars, costs, emps, session:null };
 }
 
 /* ---------- strat de date: FIREBASE ---------- */
@@ -251,7 +279,7 @@ const Fb = {
     const u=(await this.listUsers()).find(x=>x.id===s.data().userId); return u && u.active ? u : null;
   },
   async logout(){ this.stop(); try{ await this.fs.doc('sessions/'+this.me()).delete(); }catch(e){} },
-  stop(){ this.un.concat(this.pun).forEach(f=>f()); this.un=[]; this.pun=[]; this.pkey=null; this.pv={}; this.pl={}; },
+  stop(){ this.un.concat(this.pun).forEach(f=>f()); if(this.cun) this.cun(); this.cun=null; this.ckey=null; this.un=[]; this.pun=[]; this.pkey=null; this.pv={}; this.pl={}; this.pe={}; S.cars=[]; S.costs=[]; S.emps=[]; S.carsLoaded=false; },
   watch(){
     this.stop();
     const err=e=>{ console.error(e); F.onError && F.onError(e); };
@@ -259,18 +287,25 @@ const Fb = {
     this.un.push(this.fs.collection('users').onSnapshot(q=>{
       S.users=q.docs.map(d=>pub(Object.assign({id:d.id}, d.data())));
       const me=S.users.find(u=>S.user && u.id===S.user.id); if(!me || !me.active){ F.onKick(); return; }
-      S.user=me; if(S.settings) this.sub(); F.onData();
+      S.user=me; if(S.settings) this.sub(); this.subCosts(); F.onData();
     }, err));
+    this.un.push(this.fs.collection('cars').onSnapshot(q=>{ S.cars=q.docs.map(d=>Object.assign({}, d.data(), {id:d.id})); S.carsLoaded=true; F.onData(); }, err));
+  },
+  // datele de contract se citesc doar de administratori
+  subCosts(){
+    const key=F.isAdmin()?'a':''; if(key===this.ckey) return; this.ckey=key; if(this.cun){ this.cun(); this.cun=null; } S.costs=[];
+    if(key) this.cun=this.fs.collection('carCosts').onSnapshot(q=>{ S.costs=q.docs.map(d=>Object.assign({}, d.data(), {id:d.id})); F.onData(); }, e=>{ console.error(e); F.onError && F.onError(e); });
   },
   sub(){
     const vis=F.visibleProjects(), key=vis.join('|'); if(key===this.pkey) return;
-    this.pkey=key; this.pun.forEach(f=>f()); this.pun=[]; this.pv={}; this.pl={};
+    this.pkey=key; this.pun.forEach(f=>f()); this.pun=[]; this.pv={}; this.pl={}; this.pe={};
     const err=e=>{ console.error(e); F.onError && F.onError(e); };
     const c=new Date(); c.setDate(c.getDate()-F.LOG_DAYS); const cutoff=F.iso(c);
-    const merge=()=>{ S.vehicles=[].concat.apply([],Object.values(this.pv)); S.logs=[].concat.apply([],Object.values(this.pl)); F.onData(); };
+    const merge=()=>{ S.vehicles=[].concat.apply([],Object.values(this.pv)); S.logs=[].concat.apply([],Object.values(this.pl)); S.emps=[].concat.apply([],Object.values(this.pe)); F.onData(); };
     vis.forEach(p=>{
       this.pun.push(this.fs.collection('projects/'+p+'/vehicles').onSnapshot(q=>{ this.pv[p]=q.docs.map(d=>Object.assign({}, d.data(), {id:d.id, project:p})); merge(); }, err));
       this.pun.push(this.fs.collection('projects/'+p+'/logs').where('date','>=',cutoff).onSnapshot(q=>{ this.pl[p]=q.docs.map(d=>Object.assign({}, d.data(), {id:d.id, project:p})); merge(); }, err));
+      this.pun.push(this.fs.collection('projects/'+p+'/employees').onSnapshot(q=>{ this.pe[p]=q.docs.map(d=>Object.assign({}, d.data(), {id:d.id, project:p})); merge(); }, err));
     });
     if(!vis.length) merge();
   },
@@ -284,6 +319,17 @@ const Fb = {
   async deleteVehicle(v){ await this.fs.doc('projects/'+v.project+'/vehicles/'+v.id).delete(); },
   async saveLog(l){ const data=Object.assign({}, l); delete data.id; await this.fs.doc('projects/'+l.project+'/logs/'+l.id).set(data); },
   async deleteLog(l){ await this.fs.doc('projects/'+l.project+'/logs/'+l.id).delete(); },
+  async saveCar(car,cost){
+    const data=Object.assign({}, car); delete data.id; const b=this.fs.batch();
+    b.set(this.fs.doc('cars/'+car.id), data); if(cost) b.set(this.fs.doc('carCosts/'+car.id), cost); await b.commit();
+  },
+  async deleteCar(id){ const b=this.fs.batch(); b.delete(this.fs.doc('cars/'+id)); b.delete(this.fs.doc('carCosts/'+id)); await b.commit(); },
+  async saveEmp(e, oldProject){
+    const data=Object.assign({}, e); delete data.id; const ref=this.fs.doc('projects/'+e.project+'/employees/'+e.id);
+    if(oldProject && oldProject!==e.project){ const b=this.fs.batch(); b.delete(this.fs.doc('projects/'+oldProject+'/employees/'+e.id)); b.set(ref,data); await b.commit(); }
+    else await ref.set(data);
+  },
+  async deleteEmp(e){ await this.fs.doc('projects/'+e.project+'/employees/'+e.id).delete(); },
   async saveUser(u,pin){
     const b=this.fs.batch();
     b.set(this.fs.doc('users/'+u.id), {name:u.name, role:u.role, projects:u.projects||[], active:u.active!==false});

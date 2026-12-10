@@ -13,6 +13,7 @@ service cloud.firestore {
     }
     function isActive() { return me().active == true; }
     function isAdmin() { let u = me(); return u.active == true && u.role == 'admin'; }
+    function isEditor() { let u = me(); return u.active == true && (u.role == 'admin' || u.role == 'operator'); }
     function canRead(p) {
       let u = me();
       return u.active == true && (u.role == 'admin' || u.projects.size() == 0 || p in u.projects);
@@ -52,12 +53,27 @@ service cloud.firestore {
         && request.resource.data.pinHash == get(/databases/$(database)/documents/userSecrets/$(request.resource.data.userId)).data.pinHash;
     }
 
-    // Masinile si jurnalul de km / alimentari, grupate pe proiect.
+    // Registrul de masini: numar auto, locuri, ITP – vizibile tuturor utilizatorilor activi.
+    match /cars/{id} {
+      allow read: if isActive();
+      allow create, update: if isEditor();
+      allow delete: if isAdmin();
+    }
+    // Datele de contract (km contractuali, perioada, cost lunar, limita card) – doar administratorii.
+    match /carCosts/{id} {
+      allow read, write: if isAdmin();
+    }
+
+    // Masinile pe rute, jurnalul de km / alimentari si angajatii, grupate pe proiect.
     match /projects/{p}/vehicles/{id} {
       allow read: if canRead(p);
       allow write: if canWrite(p);
     }
     match /projects/{p}/logs/{id} {
+      allow read: if canRead(p);
+      allow write: if canWrite(p);
+    }
+    match /projects/{p}/employees/{id} {
       allow read: if canRead(p);
       allow write: if canWrite(p);
     }
