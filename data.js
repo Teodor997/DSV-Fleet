@@ -2,7 +2,7 @@
 (function(){
 'use strict';
 const F = window.F = {};
-const S = F.state = { user:null, users:[], settings:null, vehicles:[], logs:[], cars:[], costs:[], emps:[], fuel:[], carsLoaded:false };
+const S = F.state = { user:null, users:[], settings:null, vehicles:[], logs:[], cars:[], costs:[], emps:[], fuel:[], carsLoaded:false, peopleLoaded:false };
 F.onData = function(){};
 F.onKick = function(){};
 F.LOG_DAYS = 120; // cate zile de citiri km se incarca la deschidere (tine consumul de citiri Firestore sub control)
@@ -234,7 +234,7 @@ const Local = {
   push(){ S.settings=Object.assign(F.defSettings(), this.d.settings); S.users=this.d.users.map(pub);
     const me=S.users.find(u=>S.user && u.id===S.user.id); if(me) S.user=me;
     const vis=F.visibleProjects(); S.vehicles=this.d.vehicles.filter(v=>vis.includes(v.project)); S.logs=this.d.logs.filter(l=>vis.includes(l.project));
-    S.cars=(this.d.cars||[]).slice(); S.costs=F.isAdmin()?(this.d.costs||[]).slice():[]; S.fuel=F.isAdmin()?(this.d.fuel||[]).slice():[]; S.emps=(this.d.emps||[]).filter(e=>vis.includes(e.project)); S.carsLoaded=true; F.onData(); },
+    S.cars=(this.d.cars||[]).slice(); S.costs=F.isAdmin()?(this.d.costs||[]).slice():[]; S.fuel=F.isAdmin()?(this.d.fuel||[]).slice():[]; S.emps=(this.d.emps||[]).filter(e=>vis.includes(e.project)); S.carsLoaded=true; S.peopleLoaded=true; F.onData(); },
   async saveCar(car,cost){ const up=(arr,x)=>{ const i=arr.findIndex(y=>y.id===x.id); if(i>=0) arr[i]=x; else arr.push(x); };
     this.d.cars=this.d.cars||[]; this.d.costs=this.d.costs||[]; up(this.d.cars,car); if(cost) up(this.d.costs,Object.assign({id:car.id},cost)); this.save(); this.push(); },
   async deleteCar(id){ this.d.cars=(this.d.cars||[]).filter(x=>x.id!==id); this.d.costs=(this.d.costs||[]).filter(x=>x.id!==id); this.save(); this.push(); },
@@ -320,7 +320,7 @@ const Fb = {
     const u=(await this.listUsers()).find(x=>x.id===s.data().userId); return u && u.active ? u : null;
   },
   async logout(){ this.stop(); try{ await this.fs.doc('sessions/'+this.me()).delete(); }catch(e){} },
-  stop(){ this.un.concat(this.pun).forEach(f=>f()); if(this.cun) this.cun(); this.cun=null; this.ckey=null; this.un=[]; this.pun=[]; this.pkey=null; this.pv={}; this.pl={}; this.pe={}; S.cars=[]; S.costs=[]; S.emps=[]; S.fuel=[]; S.carsLoaded=false; },
+  stop(){ this.un.concat(this.pun).forEach(f=>f()); if(this.cun) this.cun(); this.cun=null; this.ckey=null; this.un=[]; this.pun=[]; this.pkey=null; this.pv={}; this.pl={}; this.pe={}; S.cars=[]; S.costs=[]; S.emps=[]; S.fuel=[]; S.carsLoaded=false; S.peopleLoaded=false; },
   watch(){
     this.stop();
     const err=e=>{ console.error(e); F.onError && F.onError(e); };
@@ -346,7 +346,7 @@ const Fb = {
     this.pkey=key; this.pun.forEach(f=>f()); this.pun=[]; this.pv={}; this.pl={}; this.pe={};
     const err=e=>{ console.error(e); F.onError && F.onError(e); };
     const c=new Date(); c.setDate(c.getDate()-F.LOG_DAYS); const cutoff=F.iso(c);
-    const merge=()=>{ S.vehicles=[].concat.apply([],Object.values(this.pv)); S.logs=[].concat.apply([],Object.values(this.pl)); S.emps=[].concat.apply([],Object.values(this.pe)); F.onData(); };
+    const merge=()=>{ S.vehicles=[].concat.apply([],Object.values(this.pv)); S.logs=[].concat.apply([],Object.values(this.pl)); S.emps=[].concat.apply([],Object.values(this.pe)); S.peopleLoaded=vis.every(p=>this.pv[p] && this.pe[p]); F.onData(); };
     vis.forEach(p=>{
       this.pun.push(this.fs.collection('projects/'+p+'/vehicles').onSnapshot(q=>{ this.pv[p]=q.docs.map(d=>Object.assign({}, d.data(), {id:d.id, project:p})); merge(); }, err));
       this.pun.push(this.fs.collection('projects/'+p+'/logs').where('date','>=',cutoff).onSnapshot(q=>{ this.pl[p]=q.docs.map(d=>Object.assign({}, d.data(), {id:d.id, project:p})); merge(); }, err));

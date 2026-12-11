@@ -10,6 +10,13 @@ const COLORS=['#0b6bcb','#d1432b','#12804a','#8e44ad','#c77700','#00838f','#c218
 const TILE='https://tile.openstreetmap.org/{z}/{x}/{y}.png', ATTR='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>';
 const sk=s=>s.name+'|'+(s.county||'');
 const byName=(a,b)=>a.name.localeCompare(b.name,'ro');
+const locOf=l=>(l&&l.lat!=null)?{name:l.name, county:l.county||'', lat:l.lat, lng:l.lng}:null;
+const empById=id=>id?S.emps.find(e=>e.id===id):null;
+const locTxt=l=>l?l.name+(l.county?' ('+l.county+')':''):'';
+// ruta nu mai corespunde cu localitatile din lista de angajati (sofer = punct de plecare, pasageri = opriri)
+function routeStale(v){ const st=(v.stops||[]).find(s=>s.start), dl=locOf((empById(v.driverEmpId)||{}).loc);
+  if(dl && (!st || sk(st)!==sk(dl))) return true;
+  return (v.passengers||[]).some(p=>{ const l=locOf((empById(p.empId)||{}).loc); return l && p.stop!==sk(l); }); }
 let ed=null, fleetMap=null, setMap=null, toastT=null;
 const kill=m=>{ try{ m.stop(); m.off(); m.remove(); }catch(e){} };
 const NA={animate:false};
@@ -51,7 +58,7 @@ function renderLogin(msg){
 function enter(u){ S.user=u; S.settings=null; ui.view='flota'; ui.proj=''; ui.dirty=false; app.innerHTML='<div class="empty">Se încarcă datele…</div>'; DB.watch(); }
 async function logout(){ closeModal(); try{ await DB.logout(); }catch(e){} S.user=null; S.vehicles=[]; S.logs=[]; showLogin(); }
 F.onKick=()=>{ toast('Contul a fost dezactivat.',true); logout(); };
-F.onData=()=>{ if(!S.user || !S.settings) return; migrateCars(); if(ui.dirty && ui.drawn===ui.view) return; render(); };
+F.onData=()=>{ if(!S.user || !S.settings) return; migrateCars(); migratePeople(); if(ui.dirty && ui.drawn===ui.view) return; render(); };
 
 /* ================= cadru ================= */
 function render(){
@@ -109,7 +116,7 @@ function fleetTable(){
       <td><span class="badge b-pr">${esc(v.project)}</span></td><td class="nw"><b>${esc(v.plate)}</b></td><td class="nw">${esc(v.driver)}</td>
       <td>${ps.length?'<ol class="plist">'+ps.map((p,i)=>`<li>${i+1}. ${esc(p.name||'—')}</li>`).join('')+'</ol>':'<span class="small">—</span>'}</td>
       <td class="n">${F.occupied(v)} / ${F.seatsOf(v)}</td><td class="n"><span class="badge ${fr>=1?'b-ok':'b-bad'}">${fr}</span></td>
-      <td>${esc((v.stops||[]).map(s=>s.name).join(' – '))||'<span class="small">fără rută</span>'}</td><td>${esc(v.program)}</td>
+      <td>${esc((v.stops||[]).map(s=>s.name).join(' – '))||'<span class="small">fără rută</span>'}${routeStale(v)?' <span class="badge b-warn" title="Localitățile din lista de angajați s-au schimbat. Deschide mașina și salvează ca să aduci ruta la zi.">de actualizat</span>':''}</td><td>${esc(v.program)}</td>
       <td><span class="badge ${it.cls}" title="${it.days!=null?(it.days<0?'expirat de '+(-it.days)+' zile':'mai sunt '+it.days+' zile'):''}">${esc(it.txt)}</span></td>
       <td class="n">${v.routeKm?F.num(v.routeKm*2,1):'—'}</td><td class="n">${v.routeKm?F.num(F.kmYear(v)):'—'}</td></tr>`; }).join('')}
   </tbody></table>`;
@@ -126,7 +133,7 @@ function openVehicle(id){
   const v=src ? JSON.parse(JSON.stringify(src)) : { id:F.uid(), project:(ui.proj&&F.canEdit(ui.proj))?ui.proj:editable[0], plate:'', driver:'', driverEmpId:'', program:'', roundTrips:1, passengers:[], stops:[], routeKm:0, routeMin:0, routeGeom:'', routeSrc:'', note:'' };
   v.passengers=v.passengers||[]; v.stops=v.stops||[]; if(v.roundTrips==null) v.roundTrips=1;
   { const k=v.stops.findIndex(s=>s.start); if(k>0) v.stops.unshift(v.stops.splice(k,1)[0]); }
-  ed={ v, isNew:!src, oldProject:src?src.project:null, ro:!F.canEdit(v.project), seq:0, pending:null, timer:null, pickFor:null, addByClick:false, dirtyRoute:false, depotMoved:false };
+  ed={ v, isNew:!src, oldProject:src?src.project:null, ro:!F.canEdit(v.project), seq:0, pending:null, timer:null, pickFor:null, addByClick:false, dirtyRoute:false, depotMoved:false, locFor:null, empLoc:{}, synced:false };
   const d=S.settings.depot||{};
   if(!ed.ro && d.lat!=null) v.stops.forEach(s=>{ if(s.depot && (Math.abs(s.lat-d.lat)>1e-5 || Math.abs(s.lng-d.lng)>1e-5 || s.name!==d.name)){ s.lat=d.lat; s.lng=d.lng; s.name=d.name; ed.depotMoved=true; } });
   modalEl.innerHTML=`<div class="ov"><div class="modal wide">
@@ -139,7 +146,7 @@ function openVehicle(id){
     <div class="g2">
       <div><label>Proiect</label><select data-f="project" ${dis}>${projs.map(p=>`<option ${p===v.project?'selected':''}>${esc(p)}</option>`).join('')}</select></div>
       <div id="edPlate"></div>
-      <div><label>Șofer</label><input type="text" data-f="driver" value="${esc(v.driver)}" ${dis}></div>
+      <div class="ac"><label>Șofer (din lista de angajați)</label><input type="text" data-f="driver" value="${esc(v.driver)}" autocomplete="off" ${dis}><div class="acl hidden" id="dacl"></div></div>
       <div><label>Program</label><input type="text" data-f="program" value="${esc(v.program)}" ${dis} placeholder="ex. 08:30 - 17:00"></div>
       <div><label>Curse tur-retur pe zi</label><input type="number" data-f="roundTrips" min="0" max="10" step="1" value="${esc(v.roundTrips)}" ${dis}></div>
       <div><label>Observații</label><input type="text" data-f="note" value="${esc(v.note)}" ${dis}></div>
@@ -150,31 +157,60 @@ function openVehicle(id){
   const left=$('#edLeft');
   left.addEventListener('input',e=>{ const t=e.target;
     if(t.dataset.f==='plate'){ if(t.value==='__new'){ ed.newPlate=true; edPlate(); const n=$('#newPlate'); if(n) n.focus(); } else { ed.v.plate=t.value; edPlate(); carDriver(); edSummary(); } }
-    else if(t.dataset.f){ ed.v[t.dataset.f]=t.type==='number'?(t.value===''?'':Number(t.value)):t.value; if(t.dataset.f==='roundTrips') edSummary(); if(t.dataset.f==='driver'){ ed.autoDriver=false; ed.v.driverEmpId=''; } }
-    else if(t.dataset.pn!=null){ const p=ed.v.passengers[+t.dataset.pn]; p.name=t.value; delete p.empId; empSuggest(+t.dataset.pn); }
+    else if(t.dataset.f){ ed.v[t.dataset.f]=t.type==='number'?(t.value===''?'':Number(t.value)):t.value; if(t.dataset.f==='roundTrips') edSummary(); if(t.dataset.f==='driver'){ ed.autoDriver=false; ed.v.driverEmpId=''; drvSuggest(); } }
+    else if(t.id==='paddq') passSuggest();
     else if(t.id==='locq') acSearch(t.value);
   });
-  left.addEventListener('change',e=>{ const t=e.target; if(t.dataset.ps==null) return; const i=+t.dataset.ps;
-    if(t.value==='__new'){ ed.pickFor=i; t.value=ed.v.passengers[i].stop||''; const q=$('#locq'); q.placeholder='Caută localitatea pasagerului…'; q.focus(); }
-    else{ ed.v.passengers[i].stop=t.value; edRoute(); }
-  });
-  left.addEventListener('focusin',e=>{ const t=e.target; if(t.dataset && t.dataset.pn!=null && !ed.ro) empSuggest(+t.dataset.pn); });
-  left.addEventListener('click',e=>{ if(!e.target.closest('#edPass .ac')) $$('#edPass .acl').forEach(x=>x.classList.add('hidden')); });
+  left.addEventListener('focusin',e=>{ const t=e.target; if(ed.ro) return; if(t.id==='paddq') passSuggest(); else if(t.dataset && t.dataset.f==='driver') drvSuggest(); });
+  left.addEventListener('click',e=>{ if(!e.target.closest('#edPass .ac')) $$('#edPass .acl').forEach(x=>x.classList.add('hidden')); if(!e.target.closest('.ac')||e.target.closest('#edPass')) { const b=$('#dacl'); if(b) b.classList.add('hidden'); } });
   left.addEventListener('keydown',e=>{ if(e.target.id==='newPlate' && e.key==='Enter'){ act.addCarInline(); e.preventDefault(); return; }
+    if(e.target.id==='paddq' && e.key==='Enter'){ const f=$('#pacl div'); if(f) f.click(); e.preventDefault(); return; }
     if(e.target.id==='locq' && e.key==='Enter'){ const f=$('#acl div'); if(f) f.click(); e.preventDefault(); } });
   edPass(); edRoute(); edSummary();
   ed.map=L.map('edMap'); L.tileLayer(TILE,{maxZoom:19,attribution:ATTR}).addTo(ed.map); ed.layer=L.layerGroup().addTo(ed.map);
   ed.map.on('click',e=>{ if(!ed.addByClick) return; ed.addByClick=false; $('#edMap').style.cursor='';
     const name=prompt('Numele punctului (ex. stație, intersecție, sat):',''); if(name && name.trim()) addStop({name:name.trim(), county:'', lat:+e.latlng.lat.toFixed(5), lng:+e.latlng.lng.toFixed(5)}); else edRoute(); });
   edDraw(true); const me=ed; setTimeout(()=>{ if(ed===me){ ed.map.invalidateSize(NA); edDraw(true); } },60);
-  if(ed.depotMoved) stopsChanged(false);
+  if(!ed.ro){ if(syncFromEmps()) ed.synced=true; const inp=$('#edLeft [data-f=driver]'); if(inp) inp.value=ed.v.driver; edPass(); }
+  if(ed.depotMoved || ed.synced) stopsChanged(false);
 }
 function edPass(){
-  const v=ed.v, stops=v.stops.filter(s=>!s.depot), dis=ed.ro?'disabled':'';
-  $('#edPass').innerHTML=`<div class="sec"><h3>Pasageri (${v.passengers.length})</h3>${ed.ro?'':'<button class="btn sm" data-act="addPass">+ Pasager</button>'}</div>
-    ${v.passengers.map((p,i)=>`<div class="prow"><div class="ac"><input type="text" data-pn="${i}" value="${esc(p.name)}" placeholder="Nume pasager (alege din angajați sau scrie)" autocomplete="off" ${dis}><div class="acl hidden" id="pacl${i}"></div></div>
-      <select data-ps="${i}" ${dis} title="Localitatea din care urcă"><option value="">— fără oprire —</option>${stops.map(s=>`<option value="${esc(sk(s))}" ${p.stop===sk(s)?'selected':''}>${esc(s.name)}</option>`).join('')}${ed.ro?'':'<option value="__new">＋ Altă localitate…</option>'}</select>
-      ${ed.ro?'<span></span>':`<button class="x" data-act="delPass" data-i="${i}" title="Scoate pasagerul">✕</button>`}</div>`).join('')||'<div class="small">Niciun pasager.</div>'}`;
+  const v=ed.v;
+  $('#edPass').innerHTML=`<div class="sec"><h3>Pasageri (${v.passengers.length})</h3></div>
+    ${v.passengers.map((p,i)=>{ const e=empById(p.empId), s=v.stops.find(x=>sk(x)===p.stop), pend=ed.locFor&&ed.locFor===p.empId;
+      return `<div class="prow2" style="${pend?'border-color:var(--accent)':''}"><div><b>${esc(p.name)}</b>${p.empId?(e&&e.program?` <span class="small">${esc(e.program)}</span>`:''):' <span class="badge b-warn">nu e în lista de angajați</span>'}</div>
+      <div>${pend?'<span class="small">alege noua localitate…</span>':(s?esc(s.name)+(s.county?` <span class="small">(${esc(s.county)})</span>`:''):'<span class="badge b-warn">fără localitate</span>')}</div>
+      ${(ed.ro||!p.empId)?'<span></span>':`<button class="x" data-act="passLoc" data-i="${i}" title="Schimbă localitatea (se schimbă și în lista de angajați)">✎</button>`}
+      ${ed.ro?'<span></span>':`<button class="x" data-act="delPass" data-i="${i}" title="Scoate pasagerul">✕</button>`}</div>`; }).join('')||'<div class="small">Niciun pasager.</div>'}
+    ${ed.ro?'':`<div class="ac" style="margin-top:6px"><input type="search" id="paddq" placeholder="Adaugă pasager din lista de angajați…" autocomplete="off"><div class="acl hidden" id="pacl"></div></div>
+    <div class="small" style="margin-top:4px">Pasagerii se aleg din pagina „Angajați”, cu tot cu localitate. Dacă lipsește cineva, adaugă-l întâi acolo.</div>`}`;
+}
+function empLine(e, cur){ const oc=F.empCar(e.id), ov=oc&&oc.v!==cur?oc:null; return `<b>${esc(e.name)}</b> <span class="small">${e.loc?esc(locTxt(e.loc)):'fără localitate'} · ${esc(e.project)}${e.program?' · '+esc(e.program):''}${ov?' · acum '+ov.role+' pe '+esc(ov.plate):''}</span>`; }
+function passSuggest(){
+  const box=$('#pacl'), inp=$('#paddq'); if(!box||!inp) return;
+  const v=ed.v, q=F.norm(inp.value), inCar={}; v.passengers.forEach(p=>{ if(p.empId) inCar[p.empId]=1; }); if(v.driverEmpId) inCar[v.driverEmpId]=1;
+  let list=S.emps.filter(e=>!inCar[e.id] && (q ? F.norm(e.name).indexOf(q)>=0 : (e.project===v.project && !F.empCar(e.id))));
+  list.sort((x,y)=>((x.project===v.project?0:1)-(y.project===v.project?0:1)) || x.name.localeCompare(y.name,'ro')); list=list.slice(0,8); ed.emps=list;
+  box.classList.toggle('hidden',!list.length && !q);
+  box.innerHTML=list.map((e,k)=>`<div data-act="empPick" data-k="${k}">${empLine(e,v)}</div>`).join('')||'<div class="small" style="cursor:default">Niciun angajat cu acest nume. Adaugă-l întâi în pagina „Angajați”.</div>';
+}
+function drvSuggest(){
+  const box=$('#dacl'); if(!box) return; const v=ed.v, q=F.norm(v.driver), inCar={}; v.passengers.forEach(p=>{ if(p.empId) inCar[p.empId]=1; });
+  let list=S.emps.filter(e=>!inCar[e.id] && (!q || F.norm(e.name).indexOf(q)>=0)); list.sort((x,y)=>((x.project===v.project?0:1)-(y.project===v.project?0:1)) || x.name.localeCompare(y.name,'ro')); list=list.slice(0,8); ed.drvs=list;
+  box.classList.toggle('hidden',!list.length && !q);
+  box.innerHTML=list.map((e,k)=>`<div data-act="drvPick" data-k="${k}">${empLine(e,v)}</div>`).join('')||'<div class="small" style="cursor:default">Nu este în lista de angajați: la salvare va fi adăugat, cu localitatea punctului de plecare.</div>';
+}
+function insertStop(l){ const st=ed.v.stops; if(st.length && st[st.length-1].depot) st.splice(st.length-1,0,l); else st.push(l); }
+function dropOrphan(key){ const v=ed.v, s=v.stops.find(x=>sk(x)===key); if(s && !s.depot && !s.start && !v.passengers.some(p=>p.stop===key)) v.stops=v.stops.filter(x=>x!==s); }
+function setStart(l){ const v=ed.v, old=v.stops.find(s=>s.start), ok=old?sk(old):null; v.stops.forEach(x=>{ delete x.start; });
+  let ex=v.stops.find(x=>sk(x)===sk(l)); if(ex) v.stops.splice(v.stops.indexOf(ex),1); else ex=l; ex.start=true; v.stops.unshift(ex); if(ok && ok!==sk(l)) dropOrphan(ok); }
+// la deschidere: numele si localitatile vin din lista de angajati
+function syncFromEmps(){
+  const v=ed.v; let ch=false;
+  v.passengers.forEach(p=>{ const e=empById(p.empId); if(!e) return; p.name=e.name; const l=locOf(e.loc); if(!l || p.stop===sk(l)) return;
+    const old=p.stop; p.stop=sk(l); if(!v.stops.some(x=>sk(x)===sk(l))) insertStop(l); if(old) dropOrphan(old); ch=true; });
+  const d=empById(v.driverEmpId); if(d){ v.driver=d.name; const dl=locOf(d.loc), st=v.stops.find(s=>s.start); if(dl && (!st || sk(st)!==sk(dl))){ setStart(dl); ch=true; } }
+  return ch;
 }
 function edPlate(){
   const v=ed.v, cur=F.plateId(v.plate), used={}; S.vehicles.forEach(x=>{ if(x.id!==v.id) used[F.plateId(x.plate)]=x; });
@@ -193,14 +229,6 @@ function carDriver(){
   v.driver=c.driver; v.driverEmpId=c.driverEmpId||''; ed.autoDriver=true; const inp=$('#edLeft [data-f=driver]'); if(inp) inp.value=c.driver;
   const l=F.driverLoc(c); if(l && !v.stops.some(s=>s.start)){ ed.pickStart=true; ed.pickFor=null; addStop({name:l.name, county:l.county||'', lat:l.lat, lng:l.lng}); }
 }
-function empSuggest(i){
-  $$('#edPass .acl').forEach(x=>x.classList.add('hidden')); const box=$('#pacl'+i); if(!box) return;
-  const v=ed.v, q=F.norm(v.passengers[i].name), inCar={}; v.passengers.forEach(p=>{ if(p.empId) inCar[p.empId]=1; }); if(v.driverEmpId) inCar[v.driverEmpId]=1;
-  let list=S.emps.filter(e=>!inCar[e.id] && (q ? F.norm(e.name).indexOf(q)>=0 : (e.project===v.project && !F.empCar(e.id))));
-  list.sort((a,b)=>((a.project===v.project?0:1)-(b.project===v.project?0:1)) || a.name.localeCompare(b.name,'ro')); list=list.slice(0,8); ed.emps=list;
-  box.classList.toggle('hidden',!list.length);
-  box.innerHTML=list.map((e,k)=>{ const oc=F.empCar(e.id), ov=oc&&oc.v!==v?oc:null; return `<div data-act="empPick" data-i="${i}" data-k="${k}"><b>${esc(e.name)}</b> <span class="small">${e.loc?esc(e.loc.name)+(e.loc.county?' ('+esc(e.loc.county)+')':''):'fără localitate'} · ${esc(e.project)}${e.program?' · '+esc(e.program):''}${ov?' · acum '+ov.role+' pe '+esc(ov.plate):''}</span></div>`; }).join('');
-}
 function edRoute(){
   const v=ed.v, cnt=s=>v.passengers.filter(p=>p.stop===sk(s)).length, d=S.settings.depot||{}, hasStart=v.stops.some(s=>s.start);
   $('#edRoute').innerHTML=`<div class="sec"><h3>Rută (${v.stops.length} opriri)</h3></div>
@@ -209,10 +237,12 @@ function edRoute(){
       return `<li><span class="no" style="${s.depot?'background:#b3261e;border-radius:5px':(s.start?'background:#12804a':'')}">${i+1}</span>
       <span class="nm">${esc(s.name)} <span class="small">${s.county?'('+esc(s.county)+') · ':'· '}${info}</span></span>
       ${ed.ro?'':`${(s.start||s.depot)?'':`<button class="x" data-act="setStart" data-i="${i}" title="Setează ca punct de plecare al șoferului">⚑</button>`}${s.start?'':`<button class="x" data-act="stopUp" data-i="${i}" title="Mai sus">▲</button><button class="x" data-act="stopDown" data-i="${i}" title="Mai jos">▼</button>`}<button class="x" data-act="delStop" data-i="${i}" title="Scoate oprirea">✕</button>`}</li>`; }).join('')}</ol>
-    ${ed.ro?'':`<div class="ac"><input type="search" id="locq" placeholder="${ed.pickStart?'Caută localitatea din care pleacă șoferul…':'Adaugă o localitate în rută…'}" autocomplete="off"><div class="acl hidden" id="acl"></div></div>
+    ${ed.ro?'':`<div class="ac"><input type="search" id="locq" placeholder="${ed.locFor?'Caută noua localitate a angajatului…':(ed.pickStart?'Caută localitatea din care pleacă șoferul…':'Adaugă o localitate în rută…')}" autocomplete="off"><div class="acl hidden" id="acl"></div></div>
     <div class="bar" style="margin:8px 0 0">${hasStart?'':`<button class="btn sm ${ed.pickStart?'pri':''}" data-act="pickStart">+ Punct de plecare (șofer)</button>`}<button class="btn sm" data-act="addDepot">+ ${esc(d.name||'Depozit')} (destinație)</button><button class="btn sm" data-act="addClick">+ Punct de pe hartă</button><button class="btn sm" data-act="optimize" ${v.stops.length<3?'disabled':''}>Ordine optimă</button><button class="btn sm" data-act="recalc" ${v.stops.length<2?'disabled':''}>Recalculează</button></div>
     ${ed.pickStart?'<div class="hint">Alege localitatea șoferului din căutare sau cu „+ Punct de pe hartă”. Dacă este deja în listă, apasă ⚑ în dreptul ei.</div>':''}
+    ${ed.locFor?'<div class="hint">Alege noua localitate din căutarea de mai sus sau cu „+ Punct de pe hartă”. Se salvează și în lista de angajați.</div>':''}
     ${ed.addByClick?'<div class="hint">Dă click pe hartă în locul unde vrei punctul.</div>':''}
+    ${ed.synced?'<div class="hint">Ruta a fost adusă la zi cu localitățile din lista de angajați. Verifică ordinea opririlor și salvează.</div>':''}
     ${(!hasStart&&!ed.pickStart&&v.stops.length)?'<div class="small" style="margin-top:6px">Punctul de plecare al șoferului nu este ales; ruta începe din prima oprire.</div>':''}`}`;
 }
 function edSummary(){
@@ -241,14 +271,16 @@ function acSearch(q){
 }
 function addStop(s){
   const st=ed.v.stops; let ex=st.find(x=>sk(x)===sk(s));
+  const pf=ed.pickFor, old=(pf!=null&&ed.v.passengers[pf])?ed.v.passengers[pf].stop:'';
   if(ed.pickStart && !s.depot){
     st.forEach(x=>{ delete x.start; });
     if(ex) st.splice(st.indexOf(ex),1); else ex=s;
     ex.start=true; st.unshift(ex); ed.pickStart=false;
   }
   else if(!ex){ if(st.length && st[st.length-1].depot && !s.depot) st.splice(st.length-1,0,s); else st.push(s); }
-  if(ed.pickFor!=null && ed.v.passengers[ed.pickFor] && !s.depot){ ed.v.passengers[ed.pickFor].stop=sk(s); }
-  ed.pickFor=null; stopsChanged(true);
+  if(pf!=null && ed.v.passengers[pf] && !s.depot){ ed.v.passengers[pf].stop=sk(s);
+    if(ed.locFor){ ed.empLoc[ed.locFor]=locOf(s); if(old && old!==sk(s)) dropOrphan(old); } }
+  ed.pickFor=null; ed.locFor=null; stopsChanged(true);
 }
 function stopsChanged(fit){
   edPass(); edRoute(); ed.dirtyRoute=ed.v.stops.length>=2; clearTimeout(ed.timer);
@@ -329,6 +361,23 @@ function migrateCars(){
   S.vehicles.forEach(v=>{ const id=F.plateId(v.plate); if(!id || ui.mig[id] || S.cars.some(c=>c.id===id)) return; ui.mig[id]=1;
     DB.saveCar({id, plate:F.plateFmt(v.plate), model:'', seats:Number(v.seats)||7, itp:v.itp||'', note:''}).catch(e=>console.error(e)); });
 }
+// pasagerii si soferii scrisi de mana in versiunile vechi trec in lista de angajati (o singura data)
+function migratePeople(){
+  if(!S.peopleLoaded || !S.carsLoaded || !F.canEditAny()) return; ui.mig2=ui.mig2||{}; const created=[], saves=[];
+  const find=(proj,name)=>S.emps.concat(created).find(e=>e.project===proj && F.norm(e.name)===F.norm(name));
+  S.vehicles.forEach(v=>{ if(ui.mig2[v.id] || !F.canEdit(v.project)) return; let ch=false; const nv=JSON.parse(JSON.stringify(v));
+    (nv.passengers||[]).forEach(p=>{ const nm=String(p.name||'').trim(); if(p.empId || !nm) return; let e=find(v.project,nm);
+      if(!e){ const s=(nv.stops||[]).find(x=>sk(x)===p.stop && !x.depot); e={id:F.uid(), project:v.project, name:nm, loc:locOf(s), program:'', note:''}; created.push(e); }
+      p.empId=e.id; ch=true; });
+    const dn=String(nv.driver||'').trim();
+    if(dn && !nv.driverEmpId){ let e=find(v.project,dn); if(!e){ const s=(nv.stops||[]).find(x=>x.start); e={id:F.uid(), project:v.project, name:dn, loc:locOf(s)||locOf(F.driverLoc(F.carOf(v))), program:'', note:''}; created.push(e); } nv.driverEmpId=e.id; ch=true; }
+    if(ch){ ui.mig2[v.id]=1; saves.push(nv); } });
+  if(!saves.length) return;
+  (async()=>{ try{ if(created.length) await DB.bulkEmps(created);
+      for(const nv of saves){ await DB.saveVehicle(nv, nv.project); const c=F.carOf(nv);
+        if(c && c.driver && !c.driverEmpId && nv.driverEmpId && F.norm(c.driver)===F.norm(nv.driver) && F.canEditCars()){ const e=S.emps.concat(created).find(x=>x.id===nv.driverEmpId); await DB.saveCar(Object.assign({}, c, {driverEmpId:nv.driverEmpId, driverLoc:e?locOf(e.loc):null})); } }
+    }catch(e){ console.error(e); } })();
+}
 function carRows(){ const q=F.norm(ui.qc||''); return S.cars.filter(c=>!q || F.norm(c.plate+' '+(c.model||'')+' '+(c.driver||'')+' '+F.carVehicles(c).map(v=>v.driver+' '+v.project).join(' ')).indexOf(q)>=0).sort((a,b)=>a.plate.localeCompare(b.plate)); }
 function viewMasini(){
   const adm=F.isAdmin(), cars=S.cars, free=cars.filter(c=>!F.carVehicles(c).length).length, itp=cars.filter(c=>F.itpBadge(c.itp).cls!=='b-ok').length;
@@ -357,8 +406,16 @@ function carTable(){
         <td class="nw">${(k.from||k.to)?F.fmtDate(k.from)+' – '+F.fmtDate(k.to)+(dz!=null&&dz<=90?` <span class="badge ${dz<0?'b-bad':'b-warn'}">${dz<0?'expirat':'mai sunt '+dz+' zile'}</span>`:''):'—'}</td>
         <td class="n">${k.costMonth?F.num(k.costMonth)+' lei':'—'}</td><td class="n" title="rată + carburant estimat din rută">${(k.costMonth||fe)?F.num((Number(k.costMonth)||0)+fe)+' lei':'—'}</td><td class="n">${lim?`${F.num(fuel)} / ${F.num(lim)} lei <span class="badge ${fuel<=lim?'b-ok':'b-bad'}">${F.num(fuel/lim*100)}%</span>`:(fuel?F.num(fuel)+' lei':'—')}</td>`:''}</tr>`; }).join('')}</tbody></table>`;
 }
-function carDrvInfo(){ const d=ui.carDrv, l=d.empId?((S.emps.find(e=>e.id===d.empId)||{}).loc||d.loc):null;
-  $('#cDrvInfo').textContent=!d.name?'Devine șoferul rutei când mașina este pusă pe o rută.':(d.empId?'Din lista de angajați'+(l?' · pleacă din '+l.name+(l.county?' ('+l.county+')':''):' · fără localitate'):'Nume scris de mână, fără legătură cu lista de angajați.'); }
+function carDrvInfo(){
+  const d=ui.carDrv, e=empById(d.empId), el=e?locOf(e.loc):null, isNew=!!String(d.name||'').trim() && !d.empId, editable=F.visibleProjects().filter(F.canEdit);
+  if(isNew && !d.proj) d.proj=d.defProj||((ui.proj&&F.canEdit(ui.proj))?ui.proj:editable[0]);
+  const locBox=d.newLoc?`<div style="display:flex;gap:8px;align-items:center"><span class="badge b-pr">${esc(locTxt(d.newLoc))}</span><button class="btn sm" data-act="cDrvLocClear">Schimbă</button></div>`
+    :`<div class="ac"><input type="search" id="cDrvLoc" autocomplete="off" placeholder="Caută localitatea…"><div class="acl hidden" id="cDrvLocAcl"></div></div>`;
+  $('#cDrvInfo').innerHTML=!String(d.name||'').trim()?'Devine șoferul rutei când mașina este pusă pe o rută.'
+    :d.empId?('Din lista de angajați'+(el?' · pleacă din '+esc(locTxt(el)):'')+(el?'':`<div class="fld" style="margin-top:8px"><label>Șoferul nu are localitate – alege de unde pleacă mașina (se salvează și la angajat)</label>${locBox}</div>`))
+    :`<div class="hint" style="margin:6px 0 8px">Șofer nou: la salvare se adaugă în lista de angajați.</div><div class="g2"><div class="fld"><label>Proiectul angajatului</label><select id="cDrvProj">${editable.map(p=>`<option ${p===d.proj?'selected':''}>${esc(p)}</option>`).join('')}</select></div>
+      <div class="fld"><label>Localitatea de unde pleacă mașina</label>${locBox}</div></div>`;
+}
 function carDrvSuggest(){ const q=F.norm(ui.carDrv.name), box=$('#cDrvAcl'); let list=S.emps.filter(e=>!q || F.norm(e.name).indexOf(q)>=0).sort((x,y)=>x.name.localeCompare(y.name,'ro')).slice(0,8); ui.cDrvList=list;
   box.classList.toggle('hidden',!list.length); box.innerHTML=list.map((e,k)=>{ const oc=F.empCar(e.id); return `<div data-act="cDrvPick" data-k="${k}"><b>${esc(e.name)}</b> <span class="small">${e.loc?esc(e.loc.name)+(e.loc.county?' ('+esc(e.loc.county)+')':''):'fără localitate'} · ${esc(e.project)}${oc?' · acum '+oc.role+' pe '+esc(oc.plate):''}</span></div>`; }).join(''); }
 function openCar(id){
@@ -370,8 +427,9 @@ function openCar(id){
       <div class="fld"><label>Locuri (cu tot cu șofer)</label><input type="number" id="cSeats" min="1" max="60" value="${esc(c.seats)}"></div>
       <div class="fld"><label>ITP valabil până la</label><input type="date" id="cItp" value="${esc(c.itp||'')}"></div>
       <div class="fld"><label>Consum (l / 100 km)</label><input type="number" id="cCons" min="0" max="40" step="0.1" value="${esc(c.cons==null?'':c.cons)}" placeholder="implicit ${esc(S.settings.defCons)} din Setări"></div><div></div></div>
-      <div class="g2"><div class="fld ac"><label>Șofer implicit (din angajați sau scris de mână)</label><input type="text" id="cDriver" value="${esc(c.driver||'')}" autocomplete="off" placeholder="Numele șoferului"><div class="acl hidden" id="cDrvAcl"></div><div class="small" id="cDrvInfo" style="margin-top:4px"></div></div>
+      <div class="g2"><div class="fld ac"><label>Șofer implicit (din lista de angajați; unul nou se adaugă acolo)</label><input type="text" id="cDriver" value="${esc(c.driver||'')}" autocomplete="off" placeholder="Numele șoferului"><div class="acl hidden" id="cDrvAcl"></div></div>
       <div class="fld"><label>Observații</label><input type="text" id="cNote" value="${esc(c.note||'')}"></div></div>
+      <div class="small" id="cDrvInfo" style="margin:-4px 0 10px"></div>
       ${adm?`<div class="sec"><h3>Contract <span class="small">– vizibil doar administratorilor</span></h3></div><div class="g2">
       <div class="fld"><label>Km contractuali</label><div style="display:flex;gap:6px"><input type="number" id="kKm" min="0" step="1" style="flex:1;min-width:90px" value="${esc(k.kmContract==null?'':k.kmContract)}"><select id="kUnit" style="width:auto;flex:none"><option value="an" ${k.kmUnit!=='total'?'selected':''}>pe an</option><option value="total" ${k.kmUnit==='total'?'selected':''}>pe tot contractul</option></select></div></div>
       <div class="fld"><label>Rată lunară (lei)</label><input type="number" id="kCost" min="0" step="0.01" value="${esc(k.costMonth==null?'':k.costMonth)}"></div>
@@ -379,11 +437,13 @@ function openCar(id){
       <div class="fld"><label>Contract până la</label><input type="date" id="kTo" value="${esc(k.to||'')}"></div>
       <div class="fld"><label>Limită card carburant (lei pe lună)</label><input type="number" id="kCard" min="0" step="0.01" value="${esc(k.cardLimit==null?'':k.cardLimit)}"></div></div>`:''}
     </div><div class="mf">${id&&adm?'<button class="btn danger" data-act="delCar">Șterge mașina</button>':''}<span style="flex:1"></span><button class="btn" data-act="closeModal">Renunță</button><button class="btn pri" data-act="saveCar">Salvează</button></div></div></div>`;
-  ui.carDrv={name:c.driver||'', empId:c.driverEmpId||'', loc:c.driverLoc||null}; carDrvInfo();
+  { const rv=id?F.carVehicles(c)[0]:null, st=rv?(rv.stops||[]).find(s=>s.start):null; ui.carDrv={name:c.driver||'', empId:c.driverEmpId||'', loc:c.driverLoc||null, defProj:rv?rv.project:'', newLoc:(!c.driverEmpId&&st)?locOf(st):null}; } carDrvInfo();
   const mb=$('.mb',modalEl);
-  mb.addEventListener('input',e=>{ if(e.target.id==='cDriver'){ ui.carDrv={name:e.target.value, empId:'', loc:null}; carDrvSuggest(); carDrvInfo(); } });
+  mb.addEventListener('input',e=>{ if(e.target.id==='cDriver'){ ui.carDrv=Object.assign({}, ui.carDrv, {name:e.target.value, empId:'', loc:null}); carDrvSuggest(); carDrvInfo(); }
+    else if(e.target.id==='cDrvLoc'){ const dp=S.settings.depot||{}, r=F.searchLoc(e.target.value, dp.lat!=null?dp:null); ui.cdl=r; const b=$('#cDrvLocAcl'); b.classList.toggle('hidden',!r.length); b.innerHTML=r.map((x,k)=>`<div data-act="cDrvLocPick" data-k="${k}">${esc(x.name)} <span class="small">(${esc(x.county)})</span></div>`).join(''); } });
+  mb.addEventListener('change',e=>{ if(e.target.id==='cDrvProj') ui.carDrv.proj=e.target.value; });
   mb.addEventListener('focusin',e=>{ if(e.target.id==='cDriver') carDrvSuggest(); });
-  mb.addEventListener('click',e=>{ if(!e.target.closest('.ac')) $('#cDrvAcl').classList.add('hidden'); });
+  mb.addEventListener('click',e=>{ if(!e.target.closest('.ac')){ $('#cDrvAcl').classList.add('hidden'); const b=$('#cDrvLocAcl'); if(b) b.classList.add('hidden'); } });
 }
 
 // soferul implicit ajunge pe rutele masinii care nu au sofer sau il aveau pe cel vechi
@@ -405,7 +465,7 @@ function viewAngajati(){
     <div class="bar">${projChips()}<button class="chip ${ui.empFree?'on':''}" data-act="empFree">Doar fără mașină</button><input type="search" id="qe" class="grow" placeholder="Caută după nume, localitate sau program…" value="${esc(ui.qe||'')}">
       <button class="btn" data-act="csvEmps">Export Excel (CSV)</button>${F.canEditAny()?'<button class="btn" data-act="tpl" data-k="emps">Șablon Excel</button><label class="btn">Import Excel<input type="file" accept=".xlsx" data-imp="emps" style="display:none"></label><button class="btn pri" data-act="newEmp">+ Angajat nou</button>':''}</div>
     <div class="panel scroll" id="etable"></div>
-    <p class="small">Angajații apar ca sugestii când adaugi pasageri pe o mașină; localitatea lor intră automat în rută. Pasagerii se pot scrie în continuare și de mână.</p>`;
+    <p class="small">Pasagerii și șoferii se aleg doar din această listă; localitatea lor intră automat în rută. Dacă îi schimbi cuiva localitatea aici, ruta lui apare „de actualizat” în Flotă.</p>`;
   $('#qe').addEventListener('input',e=>{ ui.qe=e.target.value; empTable(); }); empTable();
 }
 function empTable(){
@@ -648,7 +708,6 @@ const act={
   newVehicle(){ openVehicle(null); },
   openVehicle(t,e){ if(e) e.stopPropagation(); openVehicle(t.dataset.id); },
   closeModal(){ closeModal(); },
-  addPass(){ ed.v.passengers.push({name:'',stop:''}); edPass(); edSummary(); const i=$$('#edPass input[data-pn]'); if(i.length) i[i.length-1].focus(); },
   delPass(t){ const p=ed.v.passengers.splice(+t.dataset.i,1)[0];
     const s=p.stop && ed.v.stops.find(x=>sk(x)===p.stop && !x.depot);
     if(s && !ed.v.passengers.some(x=>x.stop===p.stop) && confirm('Oprirea „'+s.name+'” nu mai are pasageri. O scot din rută?')){ ed.v.stops=ed.v.stops.filter(x=>x!==s); stopsChanged(true); }
@@ -658,7 +717,7 @@ const act={
   stopDown(t){ const i=+t.dataset.i, s=ed.v.stops; if(i<s.length-1 && !s[i].start){ [s[i+1],s[i]]=[s[i],s[i+1]]; stopsChanged(false); } },
   delStop(t){ const s=ed.v.stops.splice(+t.dataset.i,1)[0]; ed.v.passengers.forEach(p=>{ if(p.stop===sk(s)) p.stop=''; }); stopsChanged(true); },
   addDepot(){ const d=S.settings.depot||{}; if(d.lat==null) return toast('Depozitul nu are încă o poziție. Un administrator o stabilește în Setări.',true);
-    if(ed.v.stops.some(s=>s.depot)) return toast('Depozitul este deja în rută.'); ed.v.stops.push({name:d.name||'Depozit',county:'',lat:d.lat,lng:d.lng,depot:true}); ed.pickFor=null; stopsChanged(true); },
+    if(ed.v.stops.some(s=>s.depot)) return toast('Depozitul este deja în rută.'); ed.v.stops.push({name:d.name||'Depozit',county:'',lat:d.lat,lng:d.lng,depot:true}); ed.pickFor=null; ed.locFor=null; stopsChanged(true); },
   addClick(){ ed.addByClick=!ed.addByClick; $('#edMap').style.cursor=ed.addByClick?'crosshair':''; edRoute(); },
   recalc(){ stopsChanged(false); },
   pickStart(){ ed.pickStart=!ed.pickStart; ed.pickFor=null; edRoute(); const q=$('#locq'); if(q && ed.pickStart) q.focus(); },
@@ -670,9 +729,20 @@ const act={
     if(!v.project) return toast('Alege proiectul.',true);
     if(S.vehicles.some(x=>x.id!==v.id && F.plateId(x.plate)===F.plateId(v.plate)) && !confirm('Mașina '+v.plate+' este deja pe o altă rută. Salvez oricum?')) return;
     v.passengers=v.passengers.filter(p=>String(p.name||'').trim()).map(p=>Object.assign({name:p.name.trim(), stop:p.stop||''}, p.empId?{empId:p.empId}:{}));
-    v.roundTrips=Number(v.roundTrips)||0; delete v.tripsPerDay; v.driverEmpId=v.driverEmpId||''; if(F.carOf(v)){ delete v.seats; delete v.itp; }
+    v.roundTrips=Number(v.roundTrips)||0; delete v.tripsPerDay; v.driverEmpId=v.driver?(v.driverEmpId||''):''; if(F.carOf(v)){ delete v.seats; delete v.itp; }
+    // lista de angajati ramane sursa: localitati schimbate de pe ruta, soferul nou si localitatea soferului = punctul de plecare
+    const start=v.stops.find(s=>s.start), es={};
+    Object.keys(ed.empLoc).forEach(id=>{ const e=empById(id); if(e && v.passengers.some(p=>p.empId===id)) es[id]=Object.assign({}, e, {loc:ed.empLoc[id]}); });
+    if(v.driver && !v.driverEmpId){ const ex=S.emps.find(e=>e.project===v.project && F.norm(e.name)===F.norm(v.driver));
+      if(ex) v.driverEmpId=ex.id; else { const ne={id:F.uid(), project:v.project, name:v.driver, loc:start?locOf(start):null, program:'', note:''}; es[ne.id]=ne; v.driverEmpId=ne.id; } }
+    const dr=es[v.driverEmpId]||empById(v.driverEmpId);
+    if(dr && start && (!locOf(dr.loc) || sk(dr.loc)!==sk(start))){
+      if(locOf(dr.loc)){ if(!F.canEdit(dr.project)) return toast('Punctul de plecare diferă de localitatea șoferului, iar tu nu ai drept să modifici angajații din '+dr.project+'.',true);
+        if(!confirm('Punctul de plecare al mașinii este '+start.name+', dar șoferul '+dr.name+' are în lista de angajați localitatea '+dr.loc.name+'. Schimb localitatea șoferului în '+start.name+'?')) return; }
+      es[dr.id]=Object.assign({}, dr, {loc:locOf(start)}); }
     t.disabled=true; t.textContent='Se salvează…';
     try{ if(ed.timer){ clearTimeout(ed.timer); runRoute(); } if(ed.pending) await ed.pending;
+      const el=Object.values(es).filter(e=>F.canEdit(e.project)); if(el.length) await DB.bulkEmps(JSON.parse(JSON.stringify(el)));
       v.updatedAt=Date.now(); v.updatedBy=S.user.name;
       await DB.saveVehicle(JSON.parse(JSON.stringify(v)), ed.oldProject); closeModal(); toast('Salvat.'); }
     catch(e){ t.disabled=false; t.textContent='Salvează'; fail(e); }
@@ -699,23 +769,37 @@ const act={
     let c=S.cars.find(x=>x.id===id);
     if(!c){ c={id, plate, model:'', seats:7, itp:'', note:''}; try{ await DB.saveCar(c); }catch(e){ return fail(e); } if(!S.cars.some(x=>x.id===id)) S.cars.push(c); toast('Mașina a fost adăugată în registru. Completează locurile și ITP-ul în „Mașini”.'); }
     ed.v.plate=c.plate; ed.newPlate=false; edPlate(); edSummary(); },
-  empPick(t){ const i=+t.dataset.i, e=ed.emps[+t.dataset.k], p=ed.v.passengers[i]; if(!e||!p) return; p.name=e.name; p.empId=e.id;
-    if(e.loc && e.loc.lat!=null){ ed.pickFor=i; addStop({name:e.loc.name, county:e.loc.county||'', lat:e.loc.lat, lng:e.loc.lng}); } else { edPass(); edSummary(); } },
+  empPick(t){ const e=ed.emps[+t.dataset.k]; if(!e) return; ed.v.passengers.push({name:e.name, empId:e.id, stop:''}); const l=locOf(e.loc);
+    if(l){ ed.pickFor=ed.v.passengers.length-1; ed.locFor=null; addStop(l); } else { edPass(); edSummary(); toast(e.name+' nu are localitate în lista de angajați. Apasă ✎ ca să o alegi.'); }
+    const q=$('#paddq'); if(q) q.focus(); },
+  passLoc(t){ const i=+t.dataset.i, p=ed.v.passengers[i], e=empById(p.empId); if(!e) return toast('Angajatul nu este vizibil pentru tine în lista de angajați.',true);
+    if(!F.canEdit(e.project)) return toast('Nu ai drept să modifici angajații din proiectul '+e.project+'.',true);
+    if(!confirm('Localitatea lui '+p.name+' se schimbă și în lista de angajați, nu doar pe această rută. Continui?')) return;
+    ed.pickFor=i; ed.locFor=p.empId; ed.pickStart=false; edPass(); edRoute(); const q=$('#locq'); if(q) q.focus(); },
+  drvPick(t){ const e=ed.drvs[+t.dataset.k]; if(!e) return; const v=ed.v; v.driver=e.name; v.driverEmpId=e.id; ed.autoDriver=false; const inp=$('#edLeft [data-f=driver]'); if(inp) inp.value=e.name; $('#dacl').classList.add('hidden');
+    const l=locOf(e.loc), st=v.stops.find(s=>s.start); if(l && (!st || sk(st)!==sk(l))){ setStart(l); stopsChanged(true); } },
   newCar(){ openCar(null); },
   editCar(t){ openCar(t.dataset.id); },
   async saveCar(){
     const id0=$('.mb',modalEl).dataset.cid||null, plate=F.plateFmt($('#cPlate').value), id=id0||F.plateId(plate);
     if(id.length<3) return toast('Completează numărul auto.',true);
     if(!id0 && S.cars.some(c=>c.id===id)) return toast('Mașina '+plate+' există deja în registru.',true);
-    const prev=S.cars.find(c=>c.id===id)||{}, dn=String(ui.carDrv.name||'').trim(), dl=ui.carDrv.empId?((S.emps.find(e=>e.id===ui.carDrv.empId)||{}).loc||ui.carDrv.loc||null):null,
-      car={id, plate:id0?prev.plate:plate, model:$('#cModel').value.trim(), seats:Number($('#cSeats').value)||0, itp:$('#cItp').value||'', note:$('#cNote').value.trim(), cons:$('#cCons').value===''?null:Number($('#cCons').value), driver:dn, driverEmpId:dn?(ui.carDrv.empId||''):'', driverLoc:dn?dl:null};
+    const prev=S.cars.find(c=>c.id===id)||{}, dn=String(ui.carDrv.name||'').trim(); let dl=ui.carDrv.empId?((S.emps.find(e=>e.id===ui.carDrv.empId)||{}).loc||ui.carDrv.loc||null):null, empSave=null;
+    if(dn && !ui.carDrv.empId){ const proj=ui.carDrv.proj||($('#cDrvProj')||{}).value; if(!proj) return toast('Alege proiectul șoferului.',true);
+      const ex=S.emps.find(e=>e.project===proj && F.norm(e.name)===F.norm(dn));
+      if(ex){ ui.carDrv.empId=ex.id; dl=locOf(ex.loc)||ui.carDrv.newLoc||null; if(!locOf(ex.loc) && ui.carDrv.newLoc) empSave=Object.assign({}, ex, {loc:ui.carDrv.newLoc}); }
+      else { empSave={id:F.uid(), project:proj, name:dn, loc:ui.carDrv.newLoc||null, program:'', note:''}; ui.carDrv.empId=empSave.id; dl=empSave.loc; } }
+    else if(dn && ui.carDrv.empId && !locOf(dl) && ui.carDrv.newLoc){ const e0=empById(ui.carDrv.empId); if(e0 && F.canEdit(e0.project)){ empSave=Object.assign({}, e0, {loc:ui.carDrv.newLoc}); dl=ui.carDrv.newLoc; } }
+    const car={id, plate:id0?prev.plate:plate, model:$('#cModel').value.trim(), seats:Number($('#cSeats').value)||0, itp:$('#cItp').value||'', note:$('#cNote').value.trim(), cons:$('#cCons').value===''?null:Number($('#cCons').value), driver:dn, driverEmpId:dn?(ui.carDrv.empId||''):'', driverLoc:dn?dl:null};
     if(!car.seats) return toast('Completează numărul de locuri.',true);
     let cost=null;
     if(F.isAdmin()){ const n=x=>{ const v=$(x).value; return v===''?null:Number(v); }; cost={kmContract:n('#kKm'), kmUnit:$('#kUnit').value, from:$('#kFrom').value||'', to:$('#kTo').value||'', costMonth:n('#kCost'), cardLimit:n('#kCard')};
       if(cost.from && cost.to && cost.to<cost.from) return toast('Sfârșitul contractului este înaintea începutului.',true);
       if(cost.kmUnit==='total' && cost.kmContract && !(cost.from&&cost.to)) return toast('Pentru km pe toată perioada completează și datele contractului.',true); }
-    try{ await DB.saveCar(car,cost); const n=await syncDriver(car, prev.driver||''); closeModal(); toast('Mașina a fost salvată.'+(n?' Șoferul a fost pus și pe ruta ei.':'')); }catch(e){ fail(e); } },
-  cDrvPick(t){ const e=ui.cDrvList[+t.dataset.k]; if(!e) return; ui.carDrv={name:e.name, empId:e.id, loc:e.loc||null}; $('#cDriver').value=e.name; $('#cDrvAcl').classList.add('hidden'); carDrvInfo(); },
+    try{ if(empSave) await DB.bulkEmps([JSON.parse(JSON.stringify(empSave))]); await DB.saveCar(car,cost); const n=await syncDriver(car, prev.driver||''); closeModal(); toast('Mașina a fost salvată.'+(n?' Șoferul a fost pus și pe ruta ei.':'')); }catch(e){ fail(e); } },
+  cDrvLocPick(t){ const r=ui.cdl[+t.dataset.k]; ui.carDrv.newLoc={name:r.name, county:r.county, lat:r.lat, lng:r.lng}; carDrvInfo(); },
+  cDrvLocClear(){ ui.carDrv.newLoc=null; carDrvInfo(); const q=$('#cDrvLoc'); if(q) q.focus(); },
+  cDrvPick(t){ const e=ui.cDrvList[+t.dataset.k]; if(!e) return; ui.carDrv=Object.assign({}, ui.carDrv, {name:e.name, empId:e.id, loc:e.loc||null, newLoc:null}); $('#cDriver').value=e.name; $('#cDrvAcl').classList.add('hidden'); carDrvInfo(); },
   async delCar(){ const id=$('.mb',modalEl).dataset.cid, c=S.cars.find(x=>x.id===id); if(!c) return; const on=F.carVehicles(c).length;
     if(!confirm('Șterg definitiv mașina '+c.plate+' din registru'+(on?'? Este încă pe '+on+(on===1?' rută':' rute')+', care rămân fără date de mașină.':'?'))) return;
     try{ await DB.deleteCar(id); closeModal(); toast('Mașina a fost ștearsă din registru.'); }catch(e){ fail(e); } },
@@ -732,7 +816,7 @@ const act={
     if(!e.name) return toast('Completează numele.',true); if(!e.project) return toast('Alege proiectul.',true);
     if(S.emps.some(x=>x.id!==e.id && x.project===e.project && F.norm(x.name)===F.norm(e.name)) && !confirm('Există deja un angajat cu acest nume în '+e.project+'. Salvez oricum?')) return;
     if(!e.id) e.id=F.uid();
-    try{ await DB.saveEmp(JSON.parse(JSON.stringify(e)), ui.empOld); closeModal(); toast('Angajat salvat.'); }catch(err){ fail(err); } },
+    try{ await DB.saveEmp(JSON.parse(JSON.stringify(e)), ui.empOld); closeModal(); const oc=F.empCar(e.id); toast((oc&&oc.v)?'Angajat salvat. Dacă i-ai schimbat localitatea, ruta mașinii '+oc.plate+' apare „de actualizat” în Flotă.':'Angajat salvat.'); }catch(err){ fail(err); } },
   async delEmp(){ const e=ui.emp, v=F.empCar(e.id); if(!confirm('Șterg angajatul '+e.name+'?'+(v?' Rămâne trecut ca '+v.role+' pe '+v.plate+', dar fără legătură cu lista de angajați.':''))) return;
     try{ await DB.deleteEmp({id:e.id, project:ui.empOld}); closeModal(); toast('Angajat șters.'); }catch(err){ fail(err); } },
   csvEmps(){ const rows=[['Nume','Proiect','Localitate','Județ','Program de lucru','Mașină','Rol','Șoferul mașinii','Observații']];
