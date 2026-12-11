@@ -182,6 +182,32 @@ F.carVehicles = car => S.vehicles.filter(v=>F.plateId(v.plate)===car.id);
 F.kmContractYear = c => { if(!c || !(Number(c.kmContract)>0)) return null; if(c.kmUnit!=='total') return Number(c.kmContract);
   if(!c.from || !c.to) return null; const days=(new Date(c.to)-new Date(c.from))/86400000; return days>0 ? Number(c.kmContract)/(days/365.25) : null; };
 /* costuri: carburant estimat din ruta si zilele lucratoare ale lunii, carburant real din fisierul lunar de alimentari */
+/* ---------- program de lucru: ture care alterneaza de la o saptamana la alta ---------- */
+F.SHIFT_DEF = { s1:'06:00-14:30', s2:'14:30-23:00', mid:'08:30-17:00', ref:'2026-12-07', refA:1 };
+F.shiftCfg = () => Object.assign({}, F.SHIFT_DEF, S.settings.shifts||{});
+F.addDays = (iso,n) => { const p=iso.split('-').map(Number); return new Date(Date.UTC(p[0],p[1]-1,p[2]+n)).toISOString().slice(0,10); };
+F.monday = iso => { iso=iso||F.today(); const p=iso.split('-').map(Number), w=(new Date(Date.UTC(p[0],p[1]-1,p[2])).getUTCDay()+6)%7; return F.addDays(iso,-w); };
+F.weekNo = iso => { const m=F.monday(iso), y=+F.addDays(m,3).slice(0,4), j4=F.monday(y+'-01-04'); return Math.round((Date.parse(m)-Date.parse(j4))/604800000)+1; };
+F.hrsKey = s => (String(s||'').match(/\d{1,2}[:.]\d{2}/g)||[]).map(t=>{ const x=t.split(/[:.]/); return x[0].padStart(2,'0')+':'+x[1]; }).join('-');
+F.hrs = s => { const k=F.hrsKey(s); return k?k.replace('-','–'):String(s||'').trim(); };
+F.progKind = p => { const n=F.norm(p).replace(/\s/g,''); if(!n) return '';
+  const m=n.match(/^(?:tura|ture|schimb|schimbul|grupa|echipa)?(a|b)$/); if(m) return m[1].toUpperCase();
+  if(/^interm/.test(n) || n==='int') return 'I';
+  const k=F.hrsKey(p); return (k.length===11 && k===F.hrsKey(F.shiftCfg().mid)) ? 'I' : ''; };
+F.progCanon = p => { const k=F.progKind(p); return k==='A'?'Tura A':k==='B'?'Tura B':k==='I'?'Intermediar':String(p||'').trim(); };
+/* in ce schimb (1 sau 2) lucreaza tura A / B in saptamana datei date */
+F.shiftIdx = (kind, day) => { const c=F.shiftCfg(), d=Math.round((Date.parse(F.monday(day))-Date.parse(F.monday(c.ref)))/604800000), a0=Number(c.refA)===2?2:1, a=(Math.abs(d)%2===0)?a0:3-a0; return kind==='A'?a:3-a; };
+F.progInfo = (p, day) => { const kind=F.progKind(p), c=F.shiftCfg();
+  if(kind==='I') return {kind, key:'I', name:'Intermediar', hours:F.hrs(c.mid)};
+  if(kind){ const i=F.shiftIdx(kind, day||F.today()); return {kind, key:kind, name:'Tura '+kind, shift:i, hours:F.hrs(c['s'+i])}; }
+  const t=String(p||'').trim(), k=F.hrsKey(t); return {kind:'', key:F.norm(t), name:t, hours:'', fixed:k.length===11 && (k===F.hrsKey(c.s1)||k===F.hrsKey(c.s2))}; };
+F.progTxt = (p, day) => { const i=F.progInfo(p,day); return i.name+(i.hours?' '+i.hours:''); };
+F.vehPeople = v => { const out=[], add=(id,role)=>{ const e=id&&S.emps.find(x=>x.id===id); if(e) out.push({e,role}); }; add(v.driverEmpId,'șofer'); (v.passengers||[]).forEach(p=>add(p.empId,'pasager')); return out; };
+/* programul masinii: cel scris pe ruta sau, daca lipseste, cel al majoritatii oamenilor din masina (la egalitate, al soferului) */
+F.vehProg = (v, day) => { const ppl=F.vehPeople(v).filter(x=>x.e.program), own=String(v.program||'').trim(); let base=own;
+  if(!base){ const cnt={}; ppl.forEach(x=>{ x.k=F.progInfo(x.e.program).key; cnt[x.k]=(cnt[x.k]||0)+1; }); let best=null; ppl.forEach(x=>{ if(!best||cnt[x.k]>cnt[best.k]) best=x; }); base=best?best.e.program:''; }
+  const info=F.progInfo(base, day); info.auto=!own&&!!base; info.diff=base?ppl.filter(x=>F.progInfo(x.e.program).key!==info.key).map(x=>x.e.name+' – '+F.progCanon(x.e.program)):[]; return info; };
+F.fmtMin = m => { m=Math.round(Number(m)||0); if(!m) return '—'; return m<60 ? m+' min' : Math.floor(m/60)+' h '+String(m%60).padStart(2,'0')+' min'; };
 F.weekdays = ym => { const p=ym.split('-').map(Number); let n=0; for(let dd=1;dd<=31;dd++){ const t=new Date(Date.UTC(p[0],p[1]-1,dd)); if(t.getUTCMonth()!==p[1]-1) break; const w=t.getUTCDay(); if(w>0&&w<6) n++; } return n; };
 F.monthDays = ym => { const m=(S.settings.monthDays||{})[ym]; return (m!=null&&m!=='')?Number(m):F.weekdays(ym); };
 F.carCons = car => Number(car.cons)||Number(S.settings.defCons)||0;
@@ -218,7 +244,7 @@ F.vehicleStats = function(v){
 
 /* ---------- strat de date: DEMO (localStorage) ---------- */
 const pub = u => ({ id:u.id, name:u.name, role:u.role, projects:u.projects||[], active:u.active!==false });
-const KEY='dsv-fleet-demo-v4';
+const KEY='dsv-fleet-demo-v5';
 const Local = {
   d:null,
   save(){ try{ localStorage.setItem(KEY, JSON.stringify(this.d)); }catch(e){} },
@@ -272,9 +298,9 @@ function seedDemo(){
   users.forEach(u=>{ u.pinHash=F.pinHash(u.id,u.pin); delete u.pin; });
   const s=F.defSettings(); s.depot={name:'DBS',lat:dep.lat,lng:dep.lng};
   const vehicles=[
-    mk('ADR','B 001 DEM','Șofer Demo 1','Intermediar 08:30 - 17:00',plus(400),[['Poroinica','DB'],['Ionești','DB'],['Potlogeni-Deal','DB'],['Palanca','GR']]),
-    mk('LCW','B 002 DEM','Șofer Demo 2','06:00 - 14:30',plus(20),[['Zidurile','DB'],['Drăgăneasca','GR']]),
-    mk('LCW','B 003 DEM','Șofer Demo 3','08:30 - 17:00','',[['Trestieni','GR']])
+    mk('ADR','B 001 DEM','Șofer Demo 1','',plus(400),[['Poroinica','DB'],['Ionești','DB'],['Potlogeni-Deal','DB'],['Palanca','GR']]),
+    mk('LCW','B 002 DEM','Șofer Demo 2','',plus(20),[['Zidurile','DB'],['Drăgăneasca','GR']]),
+    mk('LCW','B 003 DEM','Șofer Demo 3','','',[['Trestieni','GR']])
   ];
   const v0=vehicles[0], logs=[
     {id:F.uid(),vehicleId:v0.id,project:'ADR',date:plus(-30),odo:120000,liters:null,cost:null,note:'citire inițială',by:'demo'},
@@ -287,7 +313,8 @@ function seedDemo(){
   const pm=(()=>{ const t=new Date(); t.setDate(1); t.setMonth(t.getMonth()-1); return F.iso(t).slice(0,7); })();
   const fuel=[{id:'B001DEM_'+pm, carId:'B001DEM', month:pm, liters:455, cost:3410, items:[{date:pm+'-04',liters:150,cost:1125,odo:118200,note:''},{date:pm+'-14',liters:152,cost:1140,odo:119050,note:''},{date:pm+'-25',liters:153,cost:1145,odo:119900,note:''}]},
               {id:'B002DEM_'+pm, carId:'B002DEM', month:pm, liters:118, cost:890, items:[{date:pm+'-09',liters:60,cost:452,odo:null,note:''},{date:pm+'-22',liters:58,cost:438,odo:null,note:''}]}];
-  emps.forEach((e,i)=>{ e.program=i%3===2?'06:00 - 14:30':'08:30 - 17:00'; });
+  emps.forEach(e=>{ const m=e.name.match(/Angajat (\d+)-/); e.program=m?(m[1]==='001'?'Intermediar':m[1]==='002'?'Tura A':'Tura B'):''; });
+  emps.filter(e=>!e.program).forEach((e,i)=>{ e.program=['Tura A','Tura B','Intermediar'][i%3]; });
   return { users, settings:s, vehicles, logs, cars, costs, emps, fuel, session:null };
 }
 
