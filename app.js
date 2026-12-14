@@ -751,22 +751,22 @@ function openUser(id){
 }
 
 /* ================= Setari ================= */
+const projRow=(p,r)=>`<div class="rrow c4p" data-rp="${esc(p||'')}">${p?`<span class="badge b-pr">${esc(p)}</span>`:'<input type="text" data-k="code" maxlength="20" placeholder="Cod proiect">'}<input type="text" data-k="name" value="${esc((r&&r.name)||'')}" placeholder="Nume responsabil"><input type="text" data-k="phone" value="${esc((r&&r.phone)||'')}" placeholder="Telefon"><button class="x" data-act="delProjRow" title="Șterge proiectul">✕</button></div>`;
 const carrierRow=c=>`<div class="rrow c4" data-cid="${esc(c.id)}"><input type="text" data-k="name" value="${esc(c.name||'')}" placeholder="Nume firmă"><input type="text" data-k="contact" value="${esc(c.contact||'')}" placeholder="Persoană de contact"><input type="text" data-k="phone" value="${esc(c.phone||'')}" placeholder="Telefon"><button class="x" data-act="delCarrierRow" title="Șterge firma">✕</button></div>`;
 function viewSetari(){
   const s=S.settings, d=s.depot||{};
   $('#view').innerHTML=`<div class="panel pad" id="setForm" style="max-width:980px">
     <div class="g2">
       <div class="fld"><label>Titlul aplicației</label><input type="text" id="sTitle" value="${esc(s.title)}"></div>
-      <div class="fld"><label>Proiecte (coduri separate prin virgulă)</label><input type="text" id="sProj" value="${esc(s.projects.join(', '))}"></div>
       <div class="fld"><label>Zile lucrătoare pe an (pentru km estimați)</label><input type="number" id="sDays" min="1" max="366" value="${esc(s.workDays)}"></div>
       <div class="fld"><label>Cheie openrouteservice (calculul rutelor pe drumuri)</label><input type="text" id="sOrs" value="${esc(s.orsKey)}" placeholder="lipește cheia gratuită"></div>
       <div class="fld"><label>Preț carburant (lei / litru) – pentru costul estimat</label><input type="number" id="sPrice" min="0" step="0.01" value="${esc(s.fuelPrice)}"></div>
       <div class="fld"><label>Consum implicit (l / 100 km) – pentru mașinile fără consum completat</label><input type="number" id="sCons" min="0" max="40" step="0.1" value="${esc(s.defCons)}"></div>
     </div>
     <label class="check"><input type="checkbox" id="sDrv" ${s.driverSeat?'checked':''}> Șoferul ocupă un loc din mașină (se scade din locurile libere)</label>
-    <div class="sec"><h3>Responsabili de proiect</h3></div>
-    <div id="sResp">${s.projects.map(p=>{ const r=F.projResp(p); return `<div class="rrow" data-rp="${esc(p)}"><span class="badge b-pr">${esc(p)}</span><input type="text" data-k="name" value="${esc(r.name||'')}" placeholder="Nume responsabil"><input type="text" data-k="phone" value="${esc(r.phone||'')}" placeholder="Telefon"></div>`; }).join('')}</div>
-    <div class="small">Responsabilul apare lângă proiect în Flotă și Angajați și în exporturi. Pentru un proiect nou, salvează întâi lista de proiecte, apoi completează responsabilul.</div>
+    <div class="sec"><h3>Proiecte și responsabili</h3></div>
+    <div id="sResp">${s.projects.map(p=>projRow(p, F.projResp(p))).join('')}</div>
+    <div class="bar" style="margin:6px 0 0"><button class="btn sm" data-act="addProjRow">+ Proiect</button><span class="small">Responsabilul apare lângă proiect în Flotă și Angajați și în exporturi. Modificările se păstrează la „Salvează setările”.</span></div>
     <div class="sec"><h3>Firme de transport extern</h3></div>
     <div id="sCar">${(s.carriers||[]).map(carrierRow).join('')}</div>
     <div class="bar" style="margin:6px 0 0"><button class="btn sm" data-act="addCarrierRow">+ Firmă</button><span class="small">Firmele se aleg pe rutele de tip „Firmă de transport externă”. Modificările se păstrează la „Salvează setările”.</span></div>
@@ -935,6 +935,11 @@ const act={
   async newCarrier(t){ const name=prompt('Numele firmei de transport:',''); if(!name || !name.trim()){ t.value=ed.v.carrierId||''; return; }
     const c={id:F.uid(), name:name.trim(), contact:'', phone:''}, st=Object.assign({}, S.settings, {carriers:(S.settings.carriers||[]).concat([c])});
     try{ await DB.saveSettings(st); if(!F.carrier(c.id)) S.settings=st; ed.v.carrierId=c.id; edHead(); toast('Firma a fost adăugată. Contactul și telefonul se completează în Setări.'); }catch(e){ t.value=ed.v.carrierId||''; fail(e); } },
+  addProjRow(){ ui.dirty=true; $('#sResp').insertAdjacentHTML('beforeend', projRow('', null)); $('#sResp').lastElementChild.querySelector('input').focus(); },
+  delProjRow(t){ const r=t.closest('[data-rp]'), p=r.dataset.rp;
+    if(p && (S.vehicles.some(v=>v.project===p) || S.emps.some(e=>e.project===p))) return toast('Proiectul '+p+' are mașini sau angajați. Mută-i întâi în alt proiect.',true);
+    if($$('#sResp [data-rp]').length<=1) return toast('Trebuie cel puțin un proiect.',true);
+    ui.dirty=true; r.remove(); },
   addCarrierRow(){ ui.dirty=true; $('#sCar').insertAdjacentHTML('beforeend', carrierRow({id:F.uid(), name:'', contact:'', phone:''})); const r=$('#sCar').lastElementChild; if(r) r.querySelector('input').focus(); },
   delCarrierRow(t){ const r=t.closest('[data-cid]'), n=S.vehicles.filter(v=>v.ext && v.carrierId===r.dataset.cid).length; if(n) return toast('Firma are '+n+(n===1?' rută':' rute')+' în Flotă. Mută-le întâi pe altă firmă sau șterge-le.',true); ui.dirty=true; r.remove(); },
   wk(t){ const d=+t.dataset.d; ui.wk=d?((ui.wk||0)+d):0; render(); },
@@ -964,16 +969,18 @@ const act={
     try{ await DB.saveUser(u,pin||null); closeModal(); toast('Utilizator salvat.'); }catch(e){ fail(e); } },
   sAcPick(t){ const r=ui.sAc[+t.dataset.i]; setMap.setView([r.lat,r.lng],13,NA); $('#sAcl').classList.add('hidden'); $('#sLoc').value=r.name; },
   async saveSettings(){
-    const projects=$('#sProj').value.split(',').map(x=>x.trim()).filter(Boolean).filter((x,i,a)=>a.indexOf(x)===i);
+    const prow=$$('#sResp [data-rp]').map(r=>({r, code:r.dataset.rp || r.querySelector('[data-k=code]').value.trim()})).filter(x=>x.code);
+    const dupe=prow.find((x,i)=>prow.findIndex(y=>y.code.toLowerCase()===x.code.toLowerCase())!==i); if(dupe) return toast('Proiectul „'+dupe.code+'” apare de două ori.',true);
+    const projects=prow.map(x=>x.code);
     if(!projects.length) return toast('Trebuie cel puțin un proiect.',true);
     const bad=projects.find(p=>!/^[A-Za-z0-9 _-]{1,20}$/.test(p)); if(bad) return toast('Cod de proiect nepermis: „'+bad+'”. Folosește doar litere, cifre, spațiu, - sau _.',true);
-    const lost=S.settings.projects.filter(p=>!projects.includes(p) && S.vehicles.some(v=>v.project===p));
-    if(lost.length) return toast('Proiectul '+lost.join(', ')+' are mașini. Mută-le întâi în alt proiect.',true);
+    const lost=S.settings.projects.filter(p=>!projects.includes(p) && (S.vehicles.some(v=>v.project===p) || S.emps.some(e=>e.project===p)));
+    if(lost.length) return toast('Proiectul '+lost.join(', ')+' are mașini sau angajați. Mută-i întâi în alt proiect.',true);
     const hh=id=>{ const k=F.hrsKey($(id).value); return k.length===11?k:null; }, s1=hh('#sS1'), s2=hh('#sS2'), mid=hh('#sMid');
     if(!s1||!s2||!mid) return toast('Orele programului se scriu ca 06:00-14:30.',true);
     const refA=($$('input[name=sRefA]').find(r=>r.checked)||{}).value==='2'?2:1;
     const gv=(r,k)=>r.querySelector('[data-k='+k+']').value.trim(), projInfo={};
-    $$('#sResp [data-rp]').forEach(r=>{ const p=r.dataset.rp, name=gv(r,'name'), phone=gv(r,'phone'); if(projects.includes(p) && (name||phone)) projInfo[p]={name, phone}; });
+    prow.forEach(x=>{ const name=gv(x.r,'name'), phone=gv(x.r,'phone'); if(name||phone) projInfo[x.code]={name, phone}; });
     const carriers=$$('#sCar [data-cid]').map(r=>({id:r.dataset.cid, name:gv(r,'name'), contact:gv(r,'contact'), phone:gv(r,'phone')})).filter(c=>c.name);
     if(S.vehicles.some(v=>v.ext && v.carrierId && !carriers.some(c=>c.id===v.carrierId))) return toast('O firmă de transport folosită pe rute a rămas fără nume. Completează numele ei.',true);
     const s=Object.assign({}, S.settings, { title:$('#sTitle').value.trim()||'DSV Fleet', projects, projInfo, carriers, shifts:{s1, s2, mid, ref:F.monday(), refA}, workDays:Number($('#sDays').value)||250, fuelPrice:Number($('#sPrice').value)||0, defCons:Number($('#sCons').value)||0, orsKey:$('#sOrs').value.trim(), driverSeat:$('#sDrv').checked,
