@@ -242,6 +242,32 @@ F.fuelEst = (car,ym) => F.carKmMonth(car,ym)*F.carCons(car)/100*(Number(S.settin
 F.fuelReal = (car,ym) => { const f=S.fuel.find(x=>x.carId===car.id && x.month===ym); if(f) return {cost:Number(f.cost)||0, liters:Number(f.liters)||0, n:(f.items||[]).length, src:'fișier', doc:f};
   const ids=F.carVehicles(car).map(v=>v.id), ls=S.logs.filter(l=>ids.includes(l.vehicleId) && String(l.date).slice(0,7)===ym && (Number(l.cost)||Number(l.liters)));
   return ls.length?{cost:ls.reduce((s,l)=>s+(Number(l.cost)||0),0), liters:ls.reduce((s,l)=>s+(Number(l.liters)||0),0), n:ls.length, src:'manual'}:{cost:0, liters:0, n:0, src:''}; };
+/* ---------- km reali, din kilometrajul de bord declarat la alimentari ----------
+   Perioada: de la ultima alimentare din luna dinainte (daca o avem) sau prima din luna, pana la ultima alimentare din luna.
+   Litrii pusi dupa citirea de inceput acopera exact km dintre cele doua citiri (alimentari la plin), deci consumul nu depinde de luna calendaristica. */
+F.wdBetween = (a,b) => { let n=0, d=a; while(d<b){ d=F.addDays(d,1); const w=new Date(d+'T00:00:00Z').getUTCDay(); if(w>0&&w<6) n++; } return n; };
+F.prevMonth = ym => { const p=ym.split('-').map(Number), t=new Date(Date.UTC(p[0],p[1]-2,1)); return t.toISOString().slice(0,7); };
+F.fuelFills = (car, ym) => { const f=S.fuel.find(x=>x.carId===car.id && x.month===ym); let out;
+  if(f) out=(f.items||[]).map(i=>({date:i.date, odo:(i.odo==null||i.odo==='')?null:Number(i.odo), liters:Number(i.liters)||0, cost:Number(i.cost)||0, note:i.note||''}));
+  else { const ids=F.carVehicles(car).map(v=>v.id); out=S.logs.filter(l=>ids.includes(l.vehicleId) && String(l.date).slice(0,7)===ym).map(l=>({date:String(l.date).slice(0,10), odo:(l.odo==null||l.odo==='')?null:Number(l.odo), liters:Number(l.liters)||0, cost:Number(l.cost)||0, note:l.note||''})); }
+  return out.sort((x,y)=>x.date<y.date?-1:x.date>y.date?1:(x.odo||0)-(y.odo||0)); };
+F.fuelKm = (car, ym) => { const cur=F.fuelFills(car,ym), rd=cur.filter(x=>x.odo>0); if(!rd.length) return {ok:false, why:cur.length?'alimentările nu au km de bord':''};
+  const prev=F.fuelFills(car,F.prevMonth(ym)).filter(x=>x.odo>0), end=rd[rd.length-1]; let start=prev.length?prev[prev.length-1]:null, fromPrev=!!start;
+  if(!start || !(start.odo<end.odo)){ start=rd[0]; fromPrev=false; }
+  if(rd.length<2 && !fromPrev) return {ok:false, why:'o singură citire de km în lună'};
+  const km=end.odo-start.odo, wd=F.wdBetween(start.date,end.date); if(!(km>0) || !wd) return {ok:false, why:'km de bord neclari'};
+  let desc=false; for(let i=1;i<rd.length;i++) if(rd[i].odo<rd[i-1].odo) desc=true;
+  const liters=cur.filter(x=>fromPrev || x.date>start.date || (x.date===start.date && x!==start && (x.odo||0)>start.odo)).filter(x=>x.date<=end.date).reduce((t,x)=>t+x.liters,0);
+  const md=F.monthDays(ym), perDay=km/wd; return {ok:true, km, from:start.date, to:end.date, fromPrev, wd, perDay, kmMonth:perDay*md, liters, cons:liters>0?liters/km*100:null, desc}; };
+/* km reali fata de ruta, pentru marcajul din Flota: cea mai recenta luna (din ultimele 3) in care masina are km de bord */
+F.kmTol = () => { const t=Number(S.settings.kmTol); return t>0?t:15; };
+F.kmCheck = v => { const car=F.carOf(v); if(!car) return null; const now=F.today().slice(0,7), m1=F.prevMonth(now), m2=F.prevMonth(m1), tol=F.kmTol();
+  for(const ym of [now,m1,m2]){ const k=F.fuelKm(car,ym); if(!k.ok) continue; const kmE=F.carKmMonth(car,ym); if(!(kmE>0)) return null;
+    const pct=(k.kmMonth-kmE)/kmE*100; return {ym, k, kmE, pct, tol, over:pct>tol, under:pct<-tol, flag:Math.abs(pct)>tol}; }
+  return null; };
+/* din ce se compune diferenta real - estimat (lei): km in plus, consum, pret, carburant ramas in rezervor de la o luna la alta */
+F.fuelSplit = (kmE, cE, pE, cost, litersM, k) => { if(!(kmE>0) || !k || !k.ok || !k.cons || !(litersM>0) || !(cost>0)) return null; const pR=cost/litersM, kmR=k.kmMonth, cR=k.cons;
+  return {km:(kmR-kmE)*cE/100*pE, cons:kmR*(cR-cE)/100*pE, price:kmR*cR/100*(pR-pE), stock:cost-kmR*cR/100*pR, pR, used:kmR*cR/100*pR}; };
 F.fuelThisMonth = car => F.fuelReal(car, F.today().slice(0,7)).cost;
 F.empVehicle = id => S.vehicles.find(v=>v.driverEmpId===id || (v.passengers||[]).some(p=>p.empId===id)) || null;
 // masina unui angajat: sofer pe o ruta, pasager pe o ruta sau sofer implicit al unei masini din registru
