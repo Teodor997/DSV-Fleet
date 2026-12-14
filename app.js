@@ -95,7 +95,7 @@ function viewFlota(){
       <div class="card"><div class="k">ITP de urmărit</div><div class="v" style="color:${itp?'var(--bad)':'inherit'}">${itp}</div><div class="s">lipsă, expirat sau sub 30 de zile</div></div>
       <div class="card"><div class="k">Km estimați pe lună</div><div class="v">${F.num(km/12)}</div><div class="s">${F.num(km)} km/an</div></div>
     </div>
-    ${weekBar()}
+    ${weekBar()}${respLine()}
     <div class="bar">${projChips()}<input type="search" id="q" class="grow" placeholder="Caută după număr, șofer, pasager, localitate sau program…" value="${esc(ui.q)}">
       <button class="btn" data-act="csvFlota">Export Excel (CSV)</button>
       ${F.canEditAny()?'<button class="btn pri" data-act="newVehicle">+ Mașină pe rută</button>':''}</div>
@@ -111,9 +111,12 @@ function progHtml(i){ if(!i||!i.name) return '<span class="small">—</span>';
   if(i.kind) return `<b>${esc(i.name)}</b> <span class="badge ${i.kind==='I'?'b-pr':'b-s'+i.shift}">${esc(i.hours)}</span>`;
   return esc(i.name)+(i.fixed?' <span class="badge b-warn" title="Ore de tură scrise fix: nu se schimbă de la o săptămână la alta. Alege Tura A sau Tura B ca programul să se rotească singur.">nu se rotește</span>':''); }
 const diffBadge=i=>i.diff&&i.diff.length?` <span class="badge b-bad" title="${esc('Alt program decât restul mașinii: '+i.diff.join('; '))}">${i.diff.length===1?'1 cu alt program':i.diff.length+' cu alt program'}</span>`:'';
+function respLine(){ const ps=(ui.proj?[ui.proj]:F.visibleProjects()).filter(p=>F.projResp(p).name); if(!ps.length) return '';
+  return `<div class="resp">${ps.map(p=>{ const r=F.projResp(p); return `<span><span class="badge b-pr">${esc(p)}</span> responsabil <b>${esc(r.name)}</b>${r.phone?' · '+esc(r.phone):''}</span>`; }).join('')}</div>`; }
+const carName=v=>(F.carrier(v.carrierId)||{}).name||'';
 function fleetRows(){
   const q=F.norm(ui.q); let list=shown();
-  if(q) list=list.filter(v=>F.norm([v.plate,v.driver,v.program,F.progTxt(F.vehProg(v,wkDay()).name,wkDay()),(v.passengers||[]).map(p=>p.name).join(' '),(v.stops||[]).map(s=>s.name).join(' ')].join(' ')).indexOf(q)>=0);
+  if(q) list=list.filter(v=>F.norm([v.plate,v.driver,v.ext?'extern '+carName(v)+' '+(v.driverPhone||''):'',F.projResp(v.project).name||'',v.program,F.progTxt(F.vehProg(v,wkDay()).name,wkDay()),(v.passengers||[]).map(p=>p.name).join(' '),(v.stops||[]).map(s=>s.name).join(' ')].join(' ')).indexOf(q)>=0);
   return list;
 }
 function fleetTable(){
@@ -122,11 +125,11 @@ function fleetTable(){
   $('#ftable').innerHTML=`<table><thead><tr><th>Proiect</th><th>Nr auto</th><th>Șofer</th><th>Pasageri</th><th class="n">Ocupate</th><th class="n">Locuri libere</th><th>Rută</th><th class="n">Timp pe sens</th><th>Program</th><th>ITP</th><th class="n">Km tur-retur</th><th class="n">Km / an estimat</th></tr></thead><tbody>
   ${list.map(v=>{ const fr=F.freeSeats(v), it=F.itpStatus(v), ps=v.passengers||[], vp=F.vehProg(v,wkDay());
     return `<tr class="click" data-act="openVehicle" data-id="${esc(v.id)}">
-      <td><span class="badge b-pr">${esc(v.project)}</span></td><td class="nw"><b>${esc(v.plate)}</b></td><td class="nw">${esc(v.driver)}</td>
+      <td><span class="badge b-pr" title="${esc(F.projResp(v.project).name?'Responsabil: '+F.projResp(v.project).name+(F.projResp(v.project).phone?' · '+F.projResp(v.project).phone:''):'')}">${esc(v.project)}</span></td><td class="nw"><b>${esc(v.plate||(v.ext?'—':''))}</b>${v.ext?'<br><span class="badge b-ext">extern</span>':''}</td><td class="${v.ext?'':'nw'}">${esc(v.driver)}${v.ext?`${v.driver?'<br>':''}<span class="small">${esc(carName(v)||'firmă externă')}${v.driverPhone?' · '+esc(v.driverPhone):''}</span>`:''}</td>
       <td>${ps.length?'<ol class="plist">'+ps.map((p,i)=>`<li>${i+1}. ${esc(p.name||'—')}</li>`).join('')+'</ol>':'<span class="small">—</span>'}</td>
       <td class="n">${F.occupied(v)} / ${F.seatsOf(v)}</td><td class="n"><span class="badge ${fr>=1?'b-ok':'b-bad'}">${fr}</span></td>
       <td>${esc((v.stops||[]).map(s=>s.name).join(' – '))||'<span class="small">fără rută</span>'}${routeStale(v)?' <span class="badge b-warn" title="Localitățile din lista de angajați s-au schimbat. Deschide mașina și salvează ca să aduci ruta la zi.">de actualizat</span>':''}</td><td class="n nw" title="${v.routeSrc==='linie'?'Estimare aproximativă: ruta e calculată în linie dreaptă.':'Timp de condus de la punctul de plecare până la depozit, fără opririle pentru îmbarcare și fără trafic.'}">${v.routeMin?(v.routeSrc==='linie'?'≈ ':'')+F.fmtMin(v.routeMin):'—'}</td><td><span class="nw">${progHtml(vp)}</span>${vp.diff.length?'<br>'+diffBadge(vp):''}</td>
-      <td><span class="badge ${it.cls}" title="${it.days!=null?(it.days<0?'expirat de '+(-it.days)+' zile':'mai sunt '+it.days+' zile'):''}">${esc(it.txt)}</span></td>
+      <td>${it.ext?'<span class="small" title="Mașina firmei externe nu este urmărită în registru.">—</span>':`<span class="badge ${it.cls}" title="${it.days!=null?(it.days<0?'expirat de '+(-it.days)+' zile':'mai sunt '+it.days+' zile'):''}">${esc(it.txt)}</span>`}</td>
       <td class="n">${v.routeKm?F.num(v.routeKm*2,1):'—'}</td><td class="n">${v.routeKm?F.num(F.kmYear(v)):'—'}</td></tr>`; }).join('')}
   </tbody></table>`;
 }
@@ -146,31 +149,23 @@ function openVehicle(id){
   const d=S.settings.depot||{};
   if(!ed.ro && d.lat!=null) v.stops.forEach(s=>{ if(s.depot && (Math.abs(s.lat-d.lat)>1e-5 || Math.abs(s.lng-d.lng)>1e-5 || s.name!==d.name)){ s.lat=d.lat; s.lng=d.lng; s.name=d.name; ed.depotMoved=true; } });
   modalEl.innerHTML=`<div class="ov"><div class="modal wide">
-    <div class="mh"><h2>${ed.isNew?'Mașină pe rută':esc(v.plate)+' · '+esc(v.project)}${ed.ro?' <span class="small">(doar vizualizare)</span>':''}</h2><button class="x" data-act="closeModal" title="Închide">✕</button></div>
+    <div class="mh"><h2>${ed.isNew?'Mașină pe rută':esc(F.vName(v))+' · '+esc(v.project)}${ed.ro?' <span class="small">(doar vizualizare)</span>':''}</h2><button class="x" data-act="closeModal" title="Închide">✕</button></div>
     <div class="ed"><div class="left" id="edLeft"></div><div class="right"><div id="edMap"></div></div></div>
-    <div class="mf">${!ed.isNew&&F.isAdmin()?'<button class="btn danger" data-act="delVehicle">Șterge mașina</button>':''}<span style="flex:1"></span>
+    <div class="mf">${!ed.isNew&&F.isAdmin()?'<button class="btn danger" data-act="delVehicle">Șterge ruta</button>':''}<span style="flex:1"></span>
       <button class="btn" data-act="closeModal">Închide</button>${ed.ro?'':'<button class="btn pri" data-act="saveVehicle">Salvează</button>'}</div></div></div>`;
-  const dis=ed.ro?'disabled':'', projs=ed.ro?[v.project]:editable;
-  $('#edLeft').innerHTML=`
-    <div class="g2">
-      <div><label>Proiect</label><select data-f="project" ${dis}>${projs.map(p=>`<option ${p===v.project?'selected':''}>${esc(p)}</option>`).join('')}</select></div>
-      <div id="edPlate"></div>
-      <div class="ac"><label>Șofer (din lista de angajați)</label><input type="text" data-f="driver" value="${esc(v.driver)}" autocomplete="off" ${dis}><div class="acl hidden" id="dacl"></div></div>
-      <div><label>Program (gol = după angajații din mașină)</label><input type="text" data-f="program" list="vProgList" value="${esc(v.program)}" ${dis} placeholder="automat"><datalist id="vProgList"><option value="Tura A"><option value="Tura B"><option value="Intermediar"></datalist><div class="small" id="edProg" style="margin-top:3px"></div></div>
-      <div><label>Curse tur-retur pe zi</label><input type="number" data-f="roundTrips" min="0" max="10" step="1" value="${esc(v.roundTrips)}" ${dis}></div>
-      <div><label>Observații</label><input type="text" data-f="note" value="${esc(v.note)}" ${dis}></div>
-    </div>
-    <div class="small" id="edCarInfo" style="margin-top:8px"></div>
-    <div id="edPass"></div><div id="edRoute"></div><div class="sum" id="edSum"></div>`;
-  edPlate();
+    ed.tariff=F.isAdmin()?Object.assign({}, F.extCost(v)||{}):null;
+  $('#edLeft').innerHTML=`<div id="edHead"></div><div id="edPass"></div><div id="edRoute"></div><div class="sum" id="edSum"></div>`;
+  edHead();
   const left=$('#edLeft');
   left.addEventListener('input',e=>{ const t=e.target;
-    if(t.dataset.f==='plate'){ if(t.value==='__new'){ ed.newPlate=true; edPlate(); const n=$('#newPlate'); if(n) n.focus(); } else { ed.v.plate=t.value; edPlate(); carDriver(); edSummary(); } }
-    else if(t.dataset.f){ ed.v[t.dataset.f]=t.type==='number'?(t.value===''?'':Number(t.value)):t.value; if(t.dataset.f==='roundTrips') edSummary(); if(t.dataset.f==='program') edProg(); if(t.dataset.f==='driver'){ ed.autoDriver=false; ed.v.driverEmpId=''; drvSuggest(); } }
+    if(t.dataset.f==='carrierId'){ if(t.value==='__new') act.newCarrier(t); else { ed.v.carrierId=t.value; edExtInfo(); } }
+    else if(t.id==='xtVal' || t.id==='xtType'){ ed.tariff={tType:$('#xtType').value, tVal:$('#xtVal').value===''?null:Number($('#xtVal').value)}; ed.tariffDirty=true; }
+    else if(t.dataset.f==='plate' && !ed.v.ext){ if(t.value==='__new'){ ed.newPlate=true; edPlate(); const n=$('#newPlate'); if(n) n.focus(); } else { ed.v.plate=t.value; edPlate(); carDriver(); edSummary(); } }
+    else if(t.dataset.f){ ed.v[t.dataset.f]=t.type==='number'?(t.value===''?'':Number(t.value)):t.value; if(t.dataset.f==='roundTrips' || t.dataset.f==='seats') edSummary(); if(t.dataset.f==='program') edProg(); if(t.dataset.f==='driver'){ ed.autoDriver=false; ed.v.driverEmpId=''; if(!ed.v.ext) drvSuggest(); } }
     else if(t.id==='paddq') passSuggest();
     else if(t.id==='locq') acSearch(t.value);
   });
-  left.addEventListener('focusin',e=>{ const t=e.target; if(ed.ro) return; if(t.id==='paddq') passSuggest(); else if(t.dataset && t.dataset.f==='driver') drvSuggest(); });
+  left.addEventListener('focusin',e=>{ const t=e.target; if(ed.ro) return; if(t.id==='paddq') passSuggest(); else if(t.dataset && t.dataset.f==='driver' && !ed.v.ext) drvSuggest(); });
   left.addEventListener('click',e=>{ if(!e.target.closest('#edPass .ac')) $$('#edPass .acl').forEach(x=>x.classList.add('hidden')); if(!e.target.closest('.ac')||e.target.closest('#edPass')) { const b=$('#dacl'); if(b) b.classList.add('hidden'); } });
   left.addEventListener('keydown',e=>{ if(e.target.id==='newPlate' && e.key==='Enter'){ act.addCarInline(); e.preventDefault(); return; }
     if(e.target.id==='paddq' && e.key==='Enter'){ const f=$('#pacl div'); if(f) f.click(); e.preventDefault(); return; }
@@ -183,6 +178,32 @@ function openVehicle(id){
   if(!ed.ro){ if(syncFromEmps()) ed.synced=true; const inp=$('#edLeft [data-f=driver]'); if(inp) inp.value=ed.v.driver; edPass(); }
   if(ed.depotMoved || ed.synced) stopsChanged(false);
 }
+function edHead(){
+  const v=ed.v, dis=ed.ro?'disabled':'', projs=ed.ro?[v.project]:F.visibleProjects().filter(F.canEdit), x=!!v.ext, k=ed.tariff;
+  const cs=(S.settings.carriers||[]).slice().sort((p,q)=>p.name.localeCompare(q.name,'ro'));
+  $('#edHead').innerHTML=`
+    <div class="bar" style="margin:0 0 10px"><button class="chip ${x?'':'on'}" data-act="edType" data-x="0" ${dis}>Mașină proprie</button><button class="chip ${x?'on':''}" data-act="edType" data-x="1" ${dis}>Firmă de transport externă</button></div>
+    <div class="g2">
+      <div><label>Proiect</label><select data-f="project" ${dis}>${projs.map(p=>`<option ${p===v.project?'selected':''}>${esc(p)}</option>`).join('')}</select></div>
+      ${x?`<div><label>Firmă de transport</label><select data-f="carrierId" ${dis}><option value="">— alege firma —</option>${cs.map(c=>`<option value="${esc(c.id)}" ${c.id===v.carrierId?'selected':''}>${esc(c.name)}</option>`).join('')}${(!ed.ro&&F.isAdmin())?'<option value="__new">＋ Firmă nouă…</option>':''}</select></div>
+      <div><label>Număr auto (opțional)</label><input type="text" data-f="plate" value="${esc(v.plate)}" ${dis} placeholder="B 000 XXX"></div>
+      <div><label>Locuri pentru pasageri</label><input type="number" data-f="seats" min="1" max="80" step="1" value="${esc(v.seats==null?'':v.seats)}" ${dis}></div>
+      <div><label>Șofer (al firmei – nu intră la Angajați)</label><input type="text" data-f="driver" value="${esc(v.driver)}" autocomplete="off" ${dis}></div>
+      <div><label>Telefon șofer</label><input type="text" data-f="driverPhone" value="${esc(v.driverPhone||'')}" ${dis}></div>`
+      :`<div id="edPlate"></div>
+      <div class="ac"><label>Șofer (din lista de angajați)</label><input type="text" data-f="driver" value="${esc(v.driver)}" autocomplete="off" ${dis}><div class="acl hidden" id="dacl"></div></div>`}
+      <div><label>Program (gol = după angajații din mașină)</label><input type="text" data-f="program" list="vProgList" value="${esc(v.program)}" ${dis} placeholder="automat"><datalist id="vProgList"><option value="Tura A"><option value="Tura B"><option value="Intermediar"></datalist><div class="small" id="edProg" style="margin-top:3px"></div></div>
+      <div><label>Curse tur-retur pe zi</label><input type="number" data-f="roundTrips" min="0" max="10" step="1" value="${esc(v.roundTrips)}" ${dis}></div>
+      <div><label>Observații</label><input type="text" data-f="note" value="${esc(v.note)}" ${dis}></div>
+      ${(x&&k)?`<div><label>Tarif firmă – vizibil doar administratorilor</label><div style="display:flex;gap:6px"><input type="number" id="xtVal" min="0" step="0.01" value="${esc(k.tVal==null?'':k.tVal)}" placeholder="0,00"><select id="xtType" style="width:auto">${Object.keys(F.TARIFF).map(t=>`<option value="${t}" ${t===(k.tType||'km')?'selected':''}>${F.TARIFF[t]}</option>`).join('')}</select></div></div>`:''}
+    </div>
+    <div class="small" id="edCarInfo" style="margin-top:8px"></div>`;
+  if(x) edExtInfo(); else edPlate();
+  edProg();
+}
+function edExtInfo(){ const el=$('#edCarInfo'), c=F.carrier(ed.v.carrierId); if(!el) return;
+  el.innerHTML=c?`Transport asigurat de <b>${esc(c.name)}</b>${c.contact?' · contact '+esc(c.contact):''}${c.phone?' · '+esc(c.phone):''}. Mașina și șoferul nu intră în registrul „Mașini” și nici în lista de angajați.`
+    :((S.settings.carriers||[]).length?'Alege firma care asigură transportul.':'Nu există încă firme de transport. '+(F.isAdmin()?'Alege „＋ Firmă nouă…” sau adaugă-le în Setări.':'Un administrator le adaugă în Setări.')); }
 function edProg(){ const el=$('#edProg'); if(!el) return; const i=F.vehProg(ed.v);
   el.innerHTML=i.name?('Săptămâna aceasta: '+progHtml(i)+(i.auto?' <span class="small">(după angajați)</span>':'')+diffBadge(i)):'Niciun program: nici pe rută, nici la angajații din mașină.'; }
 function edPass(){
@@ -225,7 +246,7 @@ function syncFromEmps(){
   return ch;
 }
 function edPlate(){
-  const v=ed.v, cur=F.plateId(v.plate), used={}; S.vehicles.forEach(x=>{ if(x.id!==v.id) used[F.plateId(x.plate)]=x; });
+  const v=ed.v, cur=F.plateId(v.plate), used={}; S.vehicles.forEach(x=>{ if(x.id!==v.id && !x.ext) used[F.plateId(x.plate)]=x; });
   const cars=S.cars.slice().sort((a,b)=>a.plate.localeCompare(b.plate)), known=cars.some(c=>c.id===cur);
   if(ed.newPlate){ $('#edPlate').innerHTML=`<label>Număr auto nou (se adaugă și în Mașini)</label><div style="display:flex;gap:6px"><input type="text" id="newPlate" placeholder="B 000 XXX"><button class="btn sm" data-act="addCarInline">Adaugă</button><button class="btn sm" data-act="cancelCarInline">Renunță</button></div>`; }
   else $('#edPlate').innerHTML=`<label>Nr auto</label><select data-f="plate" ${ed.ro?'disabled':''}><option value="">— alege mașina —</option>
@@ -245,7 +266,7 @@ function edRoute(){
   const v=ed.v, cnt=s=>v.passengers.filter(p=>p.stop===sk(s)).length, d=S.settings.depot||{}, hasStart=v.stops.some(s=>s.start);
   $('#edRoute').innerHTML=`<div class="sec"><h3>Rută (${v.stops.length} opriri)</h3></div>
     <ol class="stops">${v.stops.map((s,i)=>{ const c=cnt(s), pas=c?c+(c===1?' pasager':' pasageri'):'';
-      const info=s.depot?'destinație':(s.start?'plecare (șofer)'+(pas?' · '+pas:''):(pas||'fără pasageri'));
+      const info=s.depot?'destinație':(s.start?(v.ext?'plecare':'plecare (șofer)')+(pas?' · '+pas:''):(pas||'fără pasageri'));
       return `<li><span class="no" style="${s.depot?'background:#b3261e;border-radius:5px':(s.start?'background:#12804a':'')}">${i+1}</span>
       <span class="nm">${esc(s.name)} <span class="small">${s.county?'('+esc(s.county)+') · ':'· '}${info}</span></span>
       ${ed.ro?'':`${(s.start||s.depot)?'':`<button class="x" data-act="setStart" data-i="${i}" title="Setează ca punct de plecare al șoferului">⚑</button>`}${s.start?'':`<button class="x" data-act="stopUp" data-i="${i}" title="Mai sus">▲</button><button class="x" data-act="stopDown" data-i="${i}" title="Mai jos">▼</button>`}<button class="x" data-act="delStop" data-i="${i}" title="Scoate oprirea">✕</button>`}</li>`; }).join('')}</ol>
@@ -315,17 +336,17 @@ function viewHarta(){
   const on=list.filter(v=>!ui.hidden[v.id]), km=on.reduce((s,v)=>s+F.kmYear(v),0);
   $('#view').innerHTML=`<div class="bar">${projChips()}<span class="grow"></span><span class="small">Rute afișate: <b>${on.length}</b> · total estimat <b>${F.num(km/12)} km/lună</b> (${F.num(km)} km/an)</span></div>
     <div class="panel"><div class="mapwrap"><div class="side">${list.map(v=>`<div class="leg" data-act="toggleRoute" data-id="${esc(v.id)}" style="opacity:${ui.hidden[v.id]?.45:1}">
-        <span class="sw" style="background:${col[v.id]}"></span><div style="flex:1"><b>${esc(v.plate)}</b> <span class="badge b-pr">${esc(v.project)}</span><br><span class="small">${esc(v.driver)} · ${(v.passengers||[]).length} pasageri<br>${v.routeKm?F.num(v.routeKm*2,1)+' km tur-retur · '+F.fmtMin(v.routeMin)+' pe sens · '+F.num(F.kmYear(v))+' km/an':'fără rută'}</span></div>
+        <span class="sw" style="background:${col[v.id]}"></span><div style="flex:1"><b>${esc(F.vName(v))}</b> <span class="badge b-pr">${esc(v.project)}</span>${v.ext?' <span class="badge b-ext">extern</span>':''}<br><span class="small">${esc(v.driver)} · ${(v.passengers||[]).length} pasageri<br>${v.routeKm?F.num(v.routeKm*2,1)+' km tur-retur · '+F.fmtMin(v.routeMin)+' pe sens · '+F.num(F.kmYear(v))+' km/an':'fără rută'}</span></div>
         <button class="btn sm" data-act="openVehicle" data-id="${esc(v.id)}">${F.canEdit(v.project)?'Modifică':'Detalii'}</button></div>`).join('')||'<div class="empty">Nicio mașină.</div>'}</div>
       <div class="mp"><div id="fleetMap"></div></div></div></div>`;
   fleetMap=L.map('fleetMap'); L.tileLayer(TILE,{maxZoom:19,attribution:ATTR}).addTo(fleetMap);
   const b=[], d=S.settings.depot||{};
   on.forEach(v=>{ const st=v.stops||[]; if(!st.length) return;
     const pts=v.routeGeom?F.decodePoly(v.routeGeom):st.map(s=>[s.lat,s.lng]);
-    if(pts.length>1) L.polyline(pts,{color:col[v.id],weight:4,opacity:.85}).addTo(fleetMap).bindTooltip(v.plate+(v.routeKm?' · '+F.num(v.routeKm,1)+' km pe sens · '+F.fmtMin(v.routeMin):''),{sticky:true});
+    if(pts.length>1) L.polyline(pts,{color:col[v.id],weight:4,opacity:.85}).addTo(fleetMap).bindTooltip(F.vName(v)+(v.routeKm?' · '+F.num(v.routeKm,1)+' km pe sens · '+F.fmtMin(v.routeMin):''),{sticky:true});
     st.forEach(s=>{ b.push([s.lat,s.lng]); if(s.depot) return;
       const names=(v.passengers||[]).filter(p=>p.stop===sk(s)).map(p=>p.name).filter(Boolean);
-      L.circleMarker([s.lat,s.lng],{radius:6,color:'#fff',weight:2,fillColor:col[v.id],fillOpacity:1}).addTo(fleetMap).bindTooltip('<b>'+esc(s.name)+'</b> · '+esc(v.plate)+(names.length?'<br>'+names.map(esc).join('<br>'):'')); }); });
+      L.circleMarker([s.lat,s.lng],{radius:6,color:'#fff',weight:2,fillColor:col[v.id],fillOpacity:1}).addTo(fleetMap).bindTooltip('<b>'+esc(s.name)+'</b> · '+esc(F.vName(v))+(names.length?'<br>'+names.map(esc).join('<br>'):'')); }); });
   if(d.lat!=null){ b.push([d.lat,d.lng]); L.marker([d.lat,d.lng],{icon:L.divIcon({className:'',html:'<div class="pinm dep">D</div>',iconSize:[26,26],iconAnchor:[13,13]})}).addTo(fleetMap).bindTooltip(d.name||'Depozit'); }
   if(b.length>1) fleetMap.fitBounds(L.latLngBounds(b).pad(0.15),{maxZoom:13,animate:false}); else if(b.length) fleetMap.setView(b[0],11,NA); else fleetMap.setView([44.55,25.75],9,NA);
 }
@@ -338,7 +359,7 @@ function logRows(){
   return out.sort((a,b)=>a.date<b.date?1:a.date>b.date?-1:(b.odo-a.odo));
 }
 function viewKm(){
-  const list=shown(), vmap={}; S.vehicles.forEach(v=>vmap[v.id]=v);
+  const list=shown().filter(v=>!v.ext), vmap={}; S.vehicles.forEach(v=>vmap[v.id]=v);
   const editable=list.filter(v=>F.canEdit(v.project));
   if(ui.kmVehicle && !list.some(v=>v.id===ui.kmVehicle)) ui.kmVehicle='';
   const rows=logRows().filter(l=>vmap[l.vehicleId] && (!ui.proj||vmap[l.vehicleId].project===ui.proj) && (!ui.kmVehicle||l.vehicleId===ui.kmVehicle));
@@ -371,7 +392,7 @@ function viewKm(){
 /* ================= Masini (registru) ================= */
 function migrateCars(){
   if(!S.carsLoaded || !F.canEditCars()) return; ui.mig=ui.mig||{};
-  S.vehicles.forEach(v=>{ const id=F.plateId(v.plate); if(!id || ui.mig[id] || S.cars.some(c=>c.id===id)) return; ui.mig[id]=1;
+  S.vehicles.forEach(v=>{ const id=F.plateId(v.plate); if(v.ext || !id || ui.mig[id] || S.cars.some(c=>c.id===id)) return; ui.mig[id]=1;
     DB.saveCar({id, plate:F.plateFmt(v.plate), model:'', seats:Number(v.seats)||7, itp:v.itp||'', note:''}).catch(e=>console.error(e)); });
 }
 // pasagerii si soferii scrisi de mana in versiunile vechi trec in lista de angajati (o singura data)
@@ -383,7 +404,7 @@ function migratePeople(){
       if(!e){ const s=(nv.stops||[]).find(x=>sk(x)===p.stop && !x.depot); e={id:F.uid(), project:v.project, name:nm, loc:locOf(s), program:'', note:''}; created.push(e); }
       p.empId=e.id; ch=true; });
     const dn=String(nv.driver||'').trim();
-    if(dn && !nv.driverEmpId){ let e=find(v.project,dn); if(!e){ const s=(nv.stops||[]).find(x=>x.start); e={id:F.uid(), project:v.project, name:dn, loc:locOf(s)||locOf(F.driverLoc(F.carOf(v))), program:'', note:''}; created.push(e); } nv.driverEmpId=e.id; ch=true; }
+    if(dn && !nv.driverEmpId && !nv.ext){ let e=find(v.project,dn); if(!e){ const s=(nv.stops||[]).find(x=>x.start); e={id:F.uid(), project:v.project, name:dn, loc:locOf(s)||locOf(F.driverLoc(F.carOf(v))), program:'', note:''}; created.push(e); } nv.driverEmpId=e.id; ch=true; }
     if(ch){ ui.mig2[v.id]=1; saves.push(nv); } });
   if(!saves.length) return;
   (async()=>{ try{ if(created.length) await DB.bulkEmps(created);
@@ -475,7 +496,7 @@ function viewAngajati(){
       <div class="card"><div class="k">Angajați</div><div class="v">${all.length}</div></div>
       <div class="card"><div class="k">Cu mașină</div><div class="v">${withCar}</div></div>
       <div class="card"><div class="k">Fără mașină</div><div class="v" style="color:${all.length-withCar?'var(--warn)':'inherit'}">${all.length-withCar}</div></div></div>
-    ${weekBar()}
+    ${weekBar()}${respLine()}
     <div class="bar">${projChips()}<button class="chip ${ui.empFree?'on':''}" data-act="empFree">Doar fără mașină</button><input type="search" id="qe" class="grow" placeholder="Caută după nume, localitate sau program…" value="${esc(ui.qe||'')}">
       <button class="btn" data-act="csvEmps">Export Excel (CSV)</button>${F.canEditAny()?'<button class="btn" data-act="tpl" data-k="emps">Șablon Excel</button><label class="btn">Import Excel<input type="file" accept=".xlsx" data-imp="emps" style="display:none"></label><button class="btn pri" data-act="newEmp">+ Angajat nou</button>':''}</div>
     <div class="panel scroll" id="etable"></div>
@@ -516,6 +537,28 @@ function empLoc(){ const l=ui.emp.loc;
 const ymTxt=ym=>ym.split('-').reverse().join('.');
 function costRows(ym){ return S.cars.slice().sort((x,y)=>x.plate.localeCompare(y.plate)).map(c=>{ const k=F.costOf(c.id)||{}, r=F.fuelReal(c,ym), rate=Number(k.costMonth)||0, est=F.fuelEst(c,ym);
   const has=!!r.src && r.cost>0; return {c, rate, km:F.carKmMonth(c,ym), cons:F.carCons(c), est, r, has, diff:has?r.cost-est:null}; }); }
+/* transport extern: cost estimat din tarif, pe firma, fata de suma facturata */
+function extRows(ym){ const by={}; S.vehicles.filter(v=>v.ext).forEach(v=>{ const k=v.carrierId||''; (by[k]=by[k]||[]).push(v); });
+  return Object.keys(by).map(cid=>{ const c=F.carrier(cid)||{id:cid, name:'(firmă ștearsă)'};
+    const vs=by[cid].map(v=>({v, k:F.extCost(v), est:F.extEst(v,ym), km:F.extKmMonth(v,ym)})).sort((p,q)=>F.vName(p.v).localeCompare(F.vName(q.v),'ro'));
+    const est=vs.reduce((t,x)=>t+(x.est||0),0), inv=F.extInv(cid,ym);
+    return {c, vs, est, km:vs.reduce((t,x)=>t+x.km,0), inv, noT:vs.filter(x=>x.est==null).length, diff:(inv!=null && est>0)?inv-est:null}; }).sort((p,q)=>p.c.name.localeCompare(q.c.name,'ro')); }
+const extLabel=v=>v.plate||((v.stops||[]).length?'ruta din '+v.stops[0].name:'rută fără traseu');
+const tariffTxt=k=>(k && Number(k.tVal)>0)?F.num(k.tVal,2)+' '+F.TARIFF[k.tType||'km']:'';
+function extCostHtml(ym, own){ const rows=extRows(ym); if(!rows.length) return '';
+  const est=rows.reduce((t,x)=>t+x.est,0), nInv=rows.filter(x=>x.inv!=null).length, inv=rows.reduce((t,x)=>t+(x.inv||0),0), tot=rows.reduce((t,x)=>t+(x.inv!=null?x.inv:x.est),0);
+  return `<div class="sec"><h3>Transport extern – ${esc(ymTxt(ym))}</h3></div>
+    <div class="panel scroll"><table id="xtable"><thead><tr><th>Firmă / rută</th><th>Proiect</th><th>Tarif</th><th class="n">Km estimați</th><th class="n">Cost estimat</th><th class="n">Facturat (lei)</th><th class="n">Diferență</th></tr></thead><tbody>
+    ${rows.map(x=>{ const p=(x.diff!=null)?x.diff/x.est*100:null;
+      return `<tr class="grp"><td><b>${esc(x.c.name)}</b> <span class="small">${x.vs.length===1?'1 rută':x.vs.length+' rute'}</span></td><td></td><td></td><td class="n">${F.num(x.km)}</td>
+        <td class="n"><b>${x.est?F.num(x.est):'—'}</b>${x.noT?` <span class="badge b-warn">${x.noT===1?'1 rută fără tarif':x.noT+' rute fără tarif'}</span>`:''}</td>
+        <td class="n"><input type="number" min="0" step="0.01" data-extinv="${esc(x.c.id)}" value="${x.inv==null?'':esc(x.inv)}" placeholder="suma facturii" style="width:140px;text-align:right"></td>
+        <td class="n">${x.diff==null?'—':(x.diff>0?'+':'')+F.num(x.diff)+` <span class="badge ${Math.abs(p)<=10?'b-ok':(p>25?'b-bad':'b-warn')}">${p>0?'+':''}${F.num(p)}%</span>`}</td></tr>`
+      +x.vs.map(r=>`<tr class="click" data-act="openVehicle" data-id="${esc(r.v.id)}"><td style="padding-left:28px">↳ ${esc(extLabel(r.v))}${r.v.driver?' <span class="small">'+esc(r.v.driver)+'</span>':''}</td><td><span class="badge b-pr">${esc(r.v.project)}</span></td>
+        <td class="nw">${tariffTxt(r.k)||'<span class="badge b-warn">fără tarif</span>'}</td><td class="n">${r.km?F.num(r.km):'<span class="small">fără rută</span>'}</td><td class="n">${r.est==null?'—':F.num(r.est)}</td><td></td><td></td></tr>`).join(''); }).join('')}
+    </tbody></table></div>
+    <p class="small">Cost estimat = tariful rutei × km, curse sau zile lucrătoare din luna aleasă (ori suma fixă pe lună). Tariful se pune pe rută, în fereastra mașinii. Suma facturată se scrie pe rândul firmei și se salvează singură.<br>
+    Total transport extern: estimat <b>${F.num(est)}</b> lei${nInv?' · facturat <b>'+F.num(inv)+'</b> lei ('+nInv+' din '+rows.length+(rows.length===1?' firmă':' firme')+')':''}. Total general, flotă proprie + transport extern: <b>${F.num(own+tot)}</b> lei.</p>`; }
 function viewCosturi(){
   if(!ui.cm) ui.cm=S.fuel.map(f=>f.month).sort().pop()||F.today().slice(0,7);
   const ym=ui.cm, rows=costRows(ym), sum=f=>rows.reduce((s,x)=>s+f(x),0), rate=sum(x=>x.rate), est=sum(x=>x.est), real=sum(x=>x.r.cost), estCmp=sum(x=>x.has?x.est:0), nReal=rows.filter(x=>x.has).length;
@@ -537,7 +580,10 @@ function viewCosturi(){
       <td class="n">${x.diff==null?'—':(x.diff>0?'+':'')+F.num(x.diff)+(p!=null?` <span class="badge ${Math.abs(p)<=10?'b-ok':(p>25?'b-bad':'b-warn')}">${p>0?'+':''}${F.num(p)}%</span>`:'')}</td>
       <td class="n">${(x.rate||x.est)?F.num(x.rate+x.est):'—'}</td><td class="n">${x.has?'<b>'+F.num(x.rate+x.r.cost)+'</b>':'—'}</td></tr>`; }).join('')||'<tr><td colspan="10" class="empty">Registrul de mașini este gol.</td></tr>'}
     </tbody></table></div>
-    <p class="small">Carburant estimat = km pe sens × 2 × curse pe zi × zile lucrătoare × consum ÷ 100 × ${F.num(price,2)} lei/l (prețul și consumul implicit se schimbă în Setări). Carburantul real vine din fișierul lunar de alimentări; unde nu există fișier, se folosesc alimentările introduse de mână în „Km și alimentări”. Click pe o mașină cu fișier încărcat pentru lista alimentărilor.</p>`;
+    <p class="small">Carburant estimat = km pe sens × 2 × curse pe zi × zile lucrătoare × consum ÷ 100 × ${F.num(price,2)} lei/l (prețul și consumul implicit se schimbă în Setări). Carburantul real vine din fișierul lunar de alimentări; unde nu există fișier, se folosesc alimentările introduse de mână în „Km și alimentări”. Click pe o mașină cu fișier încărcat pentru lista alimentărilor.</p>
+    ${extCostHtml(ym, rate+(nReal?real+sum(x=>x.has?0:x.est):est))}`;
+  $$('[data-extinv]').forEach(i=>i.addEventListener('change',e=>{ const cid=e.target.dataset.extinv, val=e.target.value, inv=Object.assign({}, (F.costOf('extinv_'+cid)||{}).inv||{}); if(val==='' || !(Number(val)>=0)) delete inv[ym]; else inv[ym]=Number(val);
+    setTimeout(()=>{ DB.saveCost('extinv_'+cid,{ext:true, inv}).then(()=>toast(val===''?'Factura a fost ștearsă.':'Factura a fost salvată.')).catch(fail); },0); }));
   $('#cMonth').addEventListener('change',e=>{ const v=e.target.value; if(v) setTimeout(()=>{ ui.cm=v; render(); },0); });
   $('#cDays').addEventListener('change',e=>{ const md=Object.assign({}, S.settings.monthDays||{}), v=e.target.value; if(v===''||Number(v)===F.weekdays(ym)) delete md[ym]; else md[ym]=Number(v);
     setTimeout(()=>{ DB.saveSettings(Object.assign({}, S.settings, {monthDays:md})).catch(fail); },0); });
@@ -705,6 +751,7 @@ function openUser(id){
 }
 
 /* ================= Setari ================= */
+const carrierRow=c=>`<div class="rrow c4" data-cid="${esc(c.id)}"><input type="text" data-k="name" value="${esc(c.name||'')}" placeholder="Nume firmă"><input type="text" data-k="contact" value="${esc(c.contact||'')}" placeholder="Persoană de contact"><input type="text" data-k="phone" value="${esc(c.phone||'')}" placeholder="Telefon"><button class="x" data-act="delCarrierRow" title="Șterge firma">✕</button></div>`;
 function viewSetari(){
   const s=S.settings, d=s.depot||{};
   $('#view').innerHTML=`<div class="panel pad" id="setForm" style="max-width:980px">
@@ -717,6 +764,12 @@ function viewSetari(){
       <div class="fld"><label>Consum implicit (l / 100 km) – pentru mașinile fără consum completat</label><input type="number" id="sCons" min="0" max="40" step="0.1" value="${esc(s.defCons)}"></div>
     </div>
     <label class="check"><input type="checkbox" id="sDrv" ${s.driverSeat?'checked':''}> Șoferul ocupă un loc din mașină (se scade din locurile libere)</label>
+    <div class="sec"><h3>Responsabili de proiect</h3></div>
+    <div id="sResp">${s.projects.map(p=>{ const r=F.projResp(p); return `<div class="rrow" data-rp="${esc(p)}"><span class="badge b-pr">${esc(p)}</span><input type="text" data-k="name" value="${esc(r.name||'')}" placeholder="Nume responsabil"><input type="text" data-k="phone" value="${esc(r.phone||'')}" placeholder="Telefon"></div>`; }).join('')}</div>
+    <div class="small">Responsabilul apare lângă proiect în Flotă și Angajați și în exporturi. Pentru un proiect nou, salvează întâi lista de proiecte, apoi completează responsabilul.</div>
+    <div class="sec"><h3>Firme de transport extern</h3></div>
+    <div id="sCar">${(s.carriers||[]).map(carrierRow).join('')}</div>
+    <div class="bar" style="margin:6px 0 0"><button class="btn sm" data-act="addCarrierRow">+ Firmă</button><span class="small">Firmele se aleg pe rutele de tip „Firmă de transport externă”. Modificările se păstrează la „Salvează setările”.</span></div>
     <div class="sec"><h3>Program de lucru – ture</h3></div>
     <div class="g3">
       <div class="fld"><label>Schimbul 1</label><input type="text" id="sS1" value="${esc(F.hrsKey(F.shiftCfg().s1))}" placeholder="06:00-14:30"></div>
@@ -774,15 +827,17 @@ const act={
   optimize(){ ed.v.stops=F.bestOrder(ed.v.stops); stopsChanged(true); toast('Opririle au fost puse în ordinea cea mai scurtă.'); },
   async saveVehicle(t){
     const v=ed.v; v.plate=F.plateFmt(v.plate); v.driver=String(v.driver||'').trim(); v.program=F.progCanon(v.program);
-    if(!v.plate) return toast('Alege numărul auto.',true);
+    const x=!!v.ext;
+    if(x){ if(!F.carrier(v.carrierId)) return toast('Alege firma de transport.',true); v.seats=Number(v.seats)||0; if(!v.seats) return toast('Completează numărul de locuri pentru pasageri.',true); v.driverEmpId=''; v.driverPhone=String(v.driverPhone||'').trim(); delete v.itp; }
+    else { delete v.ext; delete v.carrierId; delete v.driverPhone; if(!v.plate) return toast('Alege numărul auto.',true); }
     if(!v.project) return toast('Alege proiectul.',true);
-    if(S.vehicles.some(x=>x.id!==v.id && F.plateId(x.plate)===F.plateId(v.plate)) && !confirm('Mașina '+v.plate+' este deja pe o altă rută. Salvez oricum?')) return;
+    if(!x && S.vehicles.some(o=>o.id!==v.id && !o.ext && F.plateId(o.plate)===F.plateId(v.plate)) && !confirm('Mașina '+v.plate+' este deja pe o altă rută. Salvez oricum?')) return;
     v.passengers=v.passengers.filter(p=>String(p.name||'').trim()).map(p=>Object.assign({name:p.name.trim(), stop:p.stop||''}, p.empId?{empId:p.empId}:{}));
     v.roundTrips=Number(v.roundTrips)||0; delete v.tripsPerDay; v.driverEmpId=v.driver?(v.driverEmpId||''):''; if(F.carOf(v)){ delete v.seats; delete v.itp; }
     // lista de angajati ramane sursa: localitati schimbate de pe ruta, soferul nou si localitatea soferului = punctul de plecare
     const start=v.stops.find(s=>s.start), es={};
     Object.keys(ed.empLoc).forEach(id=>{ const e=empById(id); if(e && v.passengers.some(p=>p.empId===id)) es[id]=Object.assign({}, e, {loc:ed.empLoc[id]}); });
-    if(v.driver && !v.driverEmpId){ const ex=S.emps.find(e=>e.project===v.project && F.norm(e.name)===F.norm(v.driver));
+    if(!x && v.driver && !v.driverEmpId){ const ex=S.emps.find(e=>e.project===v.project && F.norm(e.name)===F.norm(v.driver));
       if(ex) v.driverEmpId=ex.id; else { const ne={id:F.uid(), project:v.project, name:v.driver, loc:start?locOf(start):null, program:'', note:''}; es[ne.id]=ne; v.driverEmpId=ne.id; } }
     const dr=es[v.driverEmpId]||empById(v.driverEmpId);
     if(dr && start && (!locOf(dr.loc) || sk(dr.loc)!==sk(start))){
@@ -793,11 +848,13 @@ const act={
     try{ if(ed.timer){ clearTimeout(ed.timer); runRoute(); } if(ed.pending) await ed.pending;
       const el=Object.values(es).filter(e=>F.canEdit(e.project)); if(el.length) await DB.bulkEmps(JSON.parse(JSON.stringify(el)));
       v.updatedAt=Date.now(); v.updatedBy=S.user.name;
-      await DB.saveVehicle(JSON.parse(JSON.stringify(v)), ed.oldProject); closeModal(); toast('Salvat.'); }
+      await DB.saveVehicle(JSON.parse(JSON.stringify(v)), ed.oldProject);
+      if(F.isAdmin()){ const t0=ed.tariff||{}, has=!!F.extCost(v); if(x && ed.tariffDirty){ if(Number(t0.tVal)>0) await DB.saveCost('ext_'+v.id,{ext:true, tType:t0.tType||'km', tVal:Number(t0.tVal)}); else if(has) await DB.deleteCost('ext_'+v.id); } else if(!x && has) await DB.deleteCost('ext_'+v.id); }
+      closeModal(); toast('Salvat.'); }
     catch(e){ t.disabled=false; t.textContent='Salvează'; fail(e); }
   },
-  async delVehicle(){ const v=ed.v; if(!confirm('Șterg definitiv mașina '+v.plate+'? Citirile ei de kilometraj rămân în jurnal, dar nu vor mai fi afișate.')) return;
-    try{ await DB.deleteVehicle({id:v.id, project:ed.oldProject}); closeModal(); toast('Mașina a fost ștearsă.'); }catch(e){ fail(e); } },
+  async delVehicle(){ const v=ed.v; if(!confirm(v.ext?'Șterg definitiv ruta '+F.vName(v)+' (transport extern)?':'Șterg definitiv mașina '+v.plate+'? Citirile ei de kilometraj rămân în jurnal, dar nu vor mai fi afișate.')) return;
+    try{ await DB.deleteVehicle({id:v.id, project:ed.oldProject}); if(F.isAdmin() && F.costOf('ext_'+v.id)) await DB.deleteCost('ext_'+v.id); closeModal(); toast('Mașina a fost ștearsă.'); }catch(e){ fail(e); } },
   toggleRoute(t){ ui.hidden[t.dataset.id]=!ui.hidden[t.dataset.id]; render(); },
   async addLog(){
     const v=S.vehicles.find(x=>x.id===$('#lV').value), date=$('#lD').value, odo=Number($('#lO').value), lit=$('#lL').value, cost=$('#lC').value;
@@ -807,8 +864,8 @@ const act={
     try{ await DB.saveLog({id:F.uid(), vehicleId:v.id, project:v.project, date, odo, liters:lit===''?null:Number(lit), cost:cost===''?null:Number(cost), note:$('#lN').value.trim(), by:S.user.name, at:Date.now()});
       ui.dirty=false; ui.kmVehicle=ui.kmVehicle&&v.id; render(); toast('Citire adăugată.'); }catch(e){ fail(e); } },
   async delLog(t){ const l=S.logs.find(x=>x.id===t.dataset.id); if(!l || !confirm('Șterg citirea din '+F.fmtDate(l.date)+'?')) return; try{ await DB.deleteLog(l); }catch(e){ fail(e); } },
-  csvFlota(){ const rows=[['Proiect','Nr auto','Șofer','Pasageri','Nr pasageri','Locuri în mașină','Locuri libere','Rută','Program','Ore săpt. '+F.weekNo(wkDay()),'ITP','Minute pe sens','Km pe sens','Km tur-retur','Curse tur-retur pe zi','Km estimați pe an','Observații']];
-    fleetRows().forEach(v=>rows.push([v.project,v.plate,v.driver,(v.passengers||[]).map(p=>p.name).join(', '),(v.passengers||[]).length,F.seatsOf(v),F.freeSeats(v),(v.stops||[]).map(s=>s.name).join(' - '),F.vehProg(v,wkDay()).name,F.vehProg(v,wkDay()).hours,F.fmtDate(F.itpOf(v)),v.routeMin?Math.round(v.routeMin):'',dec(v.routeKm,1),dec(v.routeKm*2,1),F.trips(v),dec(F.kmYear(v),0),v.note]));
+  csvFlota(){ const rows=[['Proiect','Nr auto','Șofer','Pasageri','Nr pasageri','Locuri în mașină','Locuri libere','Rută','Program','Ore săpt. '+F.weekNo(wkDay()),'ITP','Minute pe sens','Km pe sens','Km tur-retur','Curse tur-retur pe zi','Km estimați pe an','Observații','Transport','Firmă','Telefon șofer','Responsabil proiect']];
+    fleetRows().forEach(v=>rows.push([v.project,v.plate,v.driver,(v.passengers||[]).map(p=>p.name).join(', '),(v.passengers||[]).length,F.seatsOf(v),F.freeSeats(v),(v.stops||[]).map(s=>s.name).join(' - '),F.vehProg(v,wkDay()).name,F.vehProg(v,wkDay()).hours,v.ext?'':F.fmtDate(F.itpOf(v)),v.routeMin?Math.round(v.routeMin):'',dec(v.routeKm,1),dec(v.routeKm*2,1),F.trips(v),dec(F.kmYear(v),0),v.note,v.ext?'extern':'propriu',v.ext?carName(v):'',v.ext?(v.driverPhone||''):'',F.projResp(v.project).name||'']));
     download('flota_'+F.today()+'.csv',rows); },
   csvKm(){ const vmap={}; S.vehicles.forEach(v=>vmap[v.id]=v); const rows=[['Data','Proiect','Nr auto','Km la bord','Km de la citirea anterioară','Litri','Consum l/100 km','Cost lei','Observații','Introdus de']];
     logRows().filter(l=>vmap[l.vehicleId] && (!ui.proj||vmap[l.vehicleId].project===ui.proj) && (!ui.kmVehicle||l.vehicleId===ui.kmVehicle)).forEach(l=>rows.push([F.fmtDate(l.date),vmap[l.vehicleId].project,vmap[l.vehicleId].plate,l.odo,l.diff==null?'':l.diff,dec(l.liters,2),dec(l.cons,1),dec(l.cost,2),l.note,l.by]));
@@ -868,15 +925,25 @@ const act={
     try{ await DB.saveEmp(JSON.parse(JSON.stringify(e)), ui.empOld); closeModal(); const oc=F.empCar(e.id); toast((oc&&oc.v)?'Angajat salvat. Dacă i-ai schimbat localitatea, ruta mașinii '+oc.plate+' apare „de actualizat” în Flotă.':'Angajat salvat.'); }catch(err){ fail(err); } },
   async delEmp(){ const e=ui.emp, v=F.empCar(e.id); if(!confirm('Șterg angajatul '+e.name+'?'+(v?' Rămâne trecut ca '+v.role+' pe '+v.plate+', dar fără legătură cu lista de angajați.':''))) return;
     try{ await DB.deleteEmp({id:e.id, project:ui.empOld}); closeModal(); toast('Angajat șters.'); }catch(err){ fail(err); } },
-  csvEmps(){ const rows=[['Nume','Proiect','Localitate','Județ','Program de lucru','Ore săpt. '+F.weekNo(wkDay()),'Mașină','Rol','Șoferul mașinii','Observații']];
-    empRows().forEach(e=>{ const v=F.empCar(e.id); rows.push([e.name,e.project,e.loc?e.loc.name:'',e.loc?e.loc.county:'',e.program||'',F.progInfo(e.program,wkDay()).hours,v?v.plate:'',v?v.role:'',v?(v.driver||''):'',e.note||'']); });
+  csvEmps(){ const rows=[['Nume','Proiect','Localitate','Județ','Program de lucru','Ore săpt. '+F.weekNo(wkDay()),'Mașină','Rol','Șoferul mașinii','Observații','Responsabil proiect']];
+    empRows().forEach(e=>{ const v=F.empCar(e.id); rows.push([e.name,e.project,e.loc?e.loc.name:'',e.loc?e.loc.county:'',e.program||'',F.progInfo(e.program,wkDay()).hours,v?v.plate:'',v?v.role:'',v?(v.driver||''):'',e.note||'',F.projResp(e.project).name||'']); });
     download('angajati_'+F.today()+'.csv',rows); },
   reload(){ location.reload(); },
+  edType(t){ const x=t.dataset.x==='1', v=ed.v; if(ed.ro || !!v.ext===x) return;
+    if(x){ const n=F.seatsOf(v); v.ext=true; v.seats=n?Math.max(1,n-(S.settings.driverSeat?1:0)):''; } else { delete v.ext; delete v.carrierId; delete v.driverPhone; delete v.seats; }
+    v.plate=''; v.driver=''; v.driverEmpId=''; ed.autoDriver=false; ed.newPlate=false; edHead(); edPass(); edRoute(); edSummary(); },
+  async newCarrier(t){ const name=prompt('Numele firmei de transport:',''); if(!name || !name.trim()){ t.value=ed.v.carrierId||''; return; }
+    const c={id:F.uid(), name:name.trim(), contact:'', phone:''}, st=Object.assign({}, S.settings, {carriers:(S.settings.carriers||[]).concat([c])});
+    try{ await DB.saveSettings(st); if(!F.carrier(c.id)) S.settings=st; ed.v.carrierId=c.id; edHead(); toast('Firma a fost adăugată. Contactul și telefonul se completează în Setări.'); }catch(e){ t.value=ed.v.carrierId||''; fail(e); } },
+  addCarrierRow(){ ui.dirty=true; $('#sCar').insertAdjacentHTML('beforeend', carrierRow({id:F.uid(), name:'', contact:'', phone:''})); const r=$('#sCar').lastElementChild; if(r) r.querySelector('input').focus(); },
+  delCarrierRow(t){ const r=t.closest('[data-cid]'), n=S.vehicles.filter(v=>v.ext && v.carrierId===r.dataset.cid).length; if(n) return toast('Firma are '+n+(n===1?' rută':' rute')+' în Flotă. Mută-le întâi pe altă firmă sau șterge-le.',true); ui.dirty=true; r.remove(); },
   wk(t){ const d=+t.dataset.d; ui.wk=d?((ui.wk||0)+d):0; render(); },
   fuelDetail(t){ openFuel(t.dataset.id); },
   async delFuel(){ const id=$('.mb',modalEl).dataset.fid; if(!confirm('Șterg alimentările încărcate pentru această mașină și lună?')) return; try{ await DB.deleteFuel(id); closeModal(); toast('Alimentările au fost șterse.'); }catch(e){ fail(e); } },
   csvCosts(){ const ym=ui.cm, rows=[['Luna','Nr auto','Șofer','Rată lunară lei','Km estimați','Consum l/100 km','Carburant estimat lei','Carburant real lei','Litri reali','Sursa','Diferență lei','Cost total estimat lei','Cost total real lei']];
     costRows(ym).forEach(x=>rows.push([ymTxt(ym),x.c.plate,x.c.driver||'',dec(x.rate,2),dec(x.km,0),dec(x.cons,1),dec(x.est,2),x.has?dec(x.r.cost,2):'',x.has?dec(x.r.liters,2):'',x.r.src,x.diff==null?'':dec(x.diff,2),dec(x.rate+x.est,2),x.has?dec(x.rate+x.r.cost,2):'']));
+    const xr=extRows(ym); if(xr.length){ rows.push([]); rows.push(['Transport extern']); rows.push(['Luna','Firmă','Rută','Proiect','Șofer','Tarif','Km estimați','Cost estimat lei','Facturat lei','Diferență lei']);
+      xr.forEach(x=>{ rows.push([ymTxt(ym),x.c.name,'toate rutele','','','',dec(x.km,0),dec(x.est,2),x.inv==null?'':dec(x.inv,2),x.diff==null?'':dec(x.diff,2)]); x.vs.forEach(r=>rows.push([ymTxt(ym),x.c.name,extLabel(r.v),r.v.project,r.v.driver||'',tariffTxt(r.k),dec(r.km,0),r.est==null?'':dec(r.est,2),'',''])); }); }
     download('costuri_'+ym+'.csv',rows); },
   async tpl(t){ try{ await makeTemplate(t.dataset.k); }catch(e){ fail(e); } },
   async doImport(t){ const im=ui.imp, good=i=>i.st==='new'||i.st==='upd'; if(im.items.some(i=>i.st==='ask')) return; let ok=im.items.filter(good).map(i=>i.obj);
@@ -905,7 +972,11 @@ const act={
     const hh=id=>{ const k=F.hrsKey($(id).value); return k.length===11?k:null; }, s1=hh('#sS1'), s2=hh('#sS2'), mid=hh('#sMid');
     if(!s1||!s2||!mid) return toast('Orele programului se scriu ca 06:00-14:30.',true);
     const refA=($$('input[name=sRefA]').find(r=>r.checked)||{}).value==='2'?2:1;
-    const s=Object.assign({}, S.settings, { title:$('#sTitle').value.trim()||'DSV Fleet', projects, shifts:{s1, s2, mid, ref:F.monday(), refA}, workDays:Number($('#sDays').value)||250, fuelPrice:Number($('#sPrice').value)||0, defCons:Number($('#sCons').value)||0, orsKey:$('#sOrs').value.trim(), driverSeat:$('#sDrv').checked,
+    const gv=(r,k)=>r.querySelector('[data-k='+k+']').value.trim(), projInfo={};
+    $$('#sResp [data-rp]').forEach(r=>{ const p=r.dataset.rp, name=gv(r,'name'), phone=gv(r,'phone'); if(projects.includes(p) && (name||phone)) projInfo[p]={name, phone}; });
+    const carriers=$$('#sCar [data-cid]').map(r=>({id:r.dataset.cid, name:gv(r,'name'), contact:gv(r,'contact'), phone:gv(r,'phone')})).filter(c=>c.name);
+    if(S.vehicles.some(v=>v.ext && v.carrierId && !carriers.some(c=>c.id===v.carrierId))) return toast('O firmă de transport folosită pe rute a rămas fără nume. Completează numele ei.',true);
+    const s=Object.assign({}, S.settings, { title:$('#sTitle').value.trim()||'DSV Fleet', projects, projInfo, carriers, shifts:{s1, s2, mid, ref:F.monday(), refA}, workDays:Number($('#sDays').value)||250, fuelPrice:Number($('#sPrice').value)||0, defCons:Number($('#sCons').value)||0, orsKey:$('#sOrs').value.trim(), driverSeat:$('#sDrv').checked,
       depot:{ name:$('#sDepName').value.trim()||'Depozit', lat:ui.depot?ui.depot.lat:null, lng:ui.depot?ui.depot.lng:null } });
     try{ ui.dirty=false; await DB.saveSettings(s); toast('Setări salvate.'); }catch(e){ fail(e); } }
 };

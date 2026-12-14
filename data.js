@@ -173,12 +173,23 @@ F.isAdmin = () => !!S.user && S.user.role==='admin';
 /* registrul de masini: legatura cu flota se face prin numarul auto */
 F.plateId = p => String(p||'').toUpperCase().replace(/[^A-Z0-9]/g,'');
 F.plateFmt = p => String(p||'').toUpperCase().replace(/\s+/g,' ').trim();
-F.carOf = v => { const id=F.plateId(v.plate); return id ? S.cars.find(c=>c.id===id) : null; };
+/* ---------- transport extern (firma de transport, sofer care nu e angajat) + responsabili de proiect ---------- */
+F.isExt = v => !!(v && v.ext);
+F.carrier = id => (S.settings.carriers||[]).find(c=>c.id===id) || null;
+F.vName = v => v.plate || (F.isExt(v) ? ((F.carrier(v.carrierId)||{}).name || 'Transport extern') : '');
+F.projResp = p => (S.settings.projInfo||{})[p] || {};
+F.TARIFF = { km:'lei / km', cursa:'lei / cursă tur-retur', zi:'lei / zi', luna:'lei / lună (fix)' };
+F.extCost = v => F.costOf('ext_'+v.id);
+F.extKmMonth = (v,ym) => (Number(v.routeKm)||0)*2*F.trips(v)*F.monthDays(ym);
+F.extEst = (v,ym) => { const c=F.extCost(v), t=c?Number(c.tVal)||0:0; if(!t) return null; const d=F.monthDays(ym);
+  return c.tType==='km' ? t*F.extKmMonth(v,ym) : c.tType==='cursa' ? t*F.trips(v)*d : c.tType==='zi' ? t*d : t; };
+F.extInv = (cid,ym) => { const c=F.costOf('extinv_'+cid), x=c&&c.inv?c.inv[ym]:null; return (x==null||x==='')?null:Number(x); };
+F.carOf = v => { if(F.isExt(v)) return null; const id=F.plateId(v.plate); return id ? S.cars.find(c=>c.id===id) : null; };
 F.seatsOf = v => { const c=F.carOf(v); return Number(c?c.seats:v.seats)||0; };
 F.itpOf = v => { const c=F.carOf(v); return (c?c.itp:v.itp)||''; };
 F.costOf = id => S.costs.find(c=>c.id===id) || null;
 F.canEditCars = () => !!S.user && (S.user.role==='admin' || S.user.role==='operator');
-F.carVehicles = car => S.vehicles.filter(v=>F.plateId(v.plate)===car.id);
+F.carVehicles = car => S.vehicles.filter(v=>!v.ext && F.plateId(v.plate)===car.id);
 F.kmContractYear = c => { if(!c || !(Number(c.kmContract)>0)) return null; if(c.kmUnit!=='total') return Number(c.kmContract);
   if(!c.from || !c.to) return null; const days=(new Date(c.to)-new Date(c.from))/86400000; return days>0 ? Number(c.kmContract)/(days/365.25) : null; };
 /* costuri: carburant estimat din ruta si zilele lucratoare ale lunii, carburant real din fisierul lunar de alimentari */
@@ -219,16 +230,16 @@ F.fuelReal = (car,ym) => { const f=S.fuel.find(x=>x.carId===car.id && x.month===
 F.fuelThisMonth = car => F.fuelReal(car, F.today().slice(0,7)).cost;
 F.empVehicle = id => S.vehicles.find(v=>v.driverEmpId===id || (v.passengers||[]).some(p=>p.empId===id)) || null;
 // masina unui angajat: sofer pe o ruta, pasager pe o ruta sau sofer implicit al unei masini din registru
-F.empCar = id => { const v=F.empVehicle(id); if(v) return {plate:v.plate, driver:v.driver, role:v.driverEmpId===id?'șofer':'pasager', v};
+F.empCar = id => { const v=F.empVehicle(id); if(v) return {plate:F.vName(v), driver:v.driver, role:v.driverEmpId===id?'șofer':'pasager', v};
   const c=S.cars.find(x=>x.driverEmpId===id); return c?{plate:c.plate, driver:c.driver, role:'șofer', v:null}:null; };
 F.driverLoc = car => { if(!car) return null; const e=car.driverEmpId && S.emps.find(x=>x.id===car.driverEmpId); const l=(e&&e.loc)||car.driverLoc; return (l&&l.lat!=null)?l:null; };
-F.occupied = v => (v.passengers||[]).length + (S.settings.driverSeat?1:0);
+F.occupied = v => (v.passengers||[]).length + ((S.settings.driverSeat && !v.ext)?1:0);
 F.freeSeats = v => F.seatsOf(v) - F.occupied(v);
 // o cursa = tur-retur: traseul parcurs dus si intors
 F.trips = v => (v.roundTrips==null || v.roundTrips==='') ? 1 : (Number(v.roundTrips)||0);
 F.kmYear = v => (Number(v.routeKm)||0) * 2 * F.trips(v) * (Number(S.settings.workDays)||0);
 F.itpBadge = iso => { const d=F.daysTo(iso); if(d==null) return {cls:'b-bad', txt:'lipsă'}; return {cls: d<7?'b-bad':(d<=30?'b-warn':'b-ok'), txt:F.fmtDate(iso), days:d}; };
-F.itpStatus = v => F.itpBadge(F.itpOf(v));
+F.itpStatus = v => F.isExt(v) ? {ext:true, cls:'b-ok', txt:'—'} : F.itpBadge(F.itpOf(v));
 F.vehicleStats = function(v){
   const ls=S.logs.filter(l=>l.vehicleId===v.id).sort((a,b)=> a.date<b.date?-1:a.date>b.date?1:(a.odo-b.odo));
   const r={ n:ls.length, lastOdo:null, lastDate:null, kmMonth:null, cons:null, cost:0, estMonth:F.kmYear(v)/12 };
@@ -263,6 +274,8 @@ const Local = {
     S.cars=(this.d.cars||[]).slice(); S.costs=F.isAdmin()?(this.d.costs||[]).slice():[]; S.fuel=F.isAdmin()?(this.d.fuel||[]).slice():[]; S.emps=(this.d.emps||[]).filter(e=>vis.includes(e.project)); S.carsLoaded=true; S.peopleLoaded=true; F.onData(); },
   async saveCar(car,cost){ const up=(arr,x)=>{ const i=arr.findIndex(y=>y.id===x.id); if(i>=0) arr[i]=x; else arr.push(x); };
     this.d.cars=this.d.cars||[]; this.d.costs=this.d.costs||[]; up(this.d.cars,car); if(cost) up(this.d.costs,Object.assign({id:car.id},cost)); this.save(); this.push(); },
+  async saveCost(id,o){ this.d.costs=(this.d.costs||[]).filter(x=>x.id!==id); this.d.costs.push(Object.assign({}, o, {id})); this.save(); this.push(); },
+  async deleteCost(id){ this.d.costs=(this.d.costs||[]).filter(x=>x.id!==id); this.save(); this.push(); },
   async deleteCar(id){ this.d.cars=(this.d.cars||[]).filter(x=>x.id!==id); this.d.costs=(this.d.costs||[]).filter(x=>x.id!==id); this.save(); this.push(); },
   async saveEmp(e){ this.d.emps=this.d.emps||[]; const i=this.d.emps.findIndex(x=>x.id===e.id); if(i>=0) this.d.emps[i]=e; else this.d.emps.push(e); this.save(); this.push(); },
   async deleteEmp(e){ this.d.emps=(this.d.emps||[]).filter(x=>x.id!==e.id); this.save(); this.push(); },
@@ -395,6 +408,8 @@ const Fb = {
     const data=Object.assign({}, car); delete data.id; const b=this.fs.batch();
     b.set(this.fs.doc('cars/'+car.id), data); if(cost) b.set(this.fs.doc('carCosts/'+car.id), cost); await b.commit();
   },
+  async saveCost(id,o){ const d=Object.assign({}, o); delete d.id; await this.fs.doc('carCosts/'+id).set(d); },
+  async deleteCost(id){ await this.fs.doc('carCosts/'+id).delete(); },
   async deleteCar(id){ const b=this.fs.batch(); b.delete(this.fs.doc('cars/'+id)); b.delete(this.fs.doc('carCosts/'+id)); await b.commit(); },
   async saveEmp(e, oldProject){
     const data=Object.assign({}, e); delete data.id; const ref=this.fs.doc('projects/'+e.project+'/employees/'+e.id);
