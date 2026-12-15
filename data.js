@@ -245,25 +245,50 @@ F.fuelReal = (car,ym) => { const f=S.fuel.find(x=>x.carId===car.id && x.month===
 /* ---------- km reali, din kilometrajul de bord declarat la alimentari ----------
    Perioada: de la ultima alimentare din luna dinainte (daca o avem) sau prima din luna, pana la ultima alimentare din luna.
    Litrii pusi dupa citirea de inceput acopera exact km dintre cele doua citiri (alimentari la plin), deci consumul nu depinde de luna calendaristica. */
+/* un consum pe plin sub 2,5 sau peste 35 l/100 km inseamna aproape sigur km de bord scrisi gresit */
+F.odoBad = c => c!=null && (c<2.5 || c>35);
 F.wdBetween = (a,b) => { let n=0, d=a; while(d<b){ d=F.addDays(d,1); const w=new Date(d+'T00:00:00Z').getUTCDay(); if(w>0&&w<6) n++; } return n; };
 F.prevMonth = ym => { const p=ym.split('-').map(Number), t=new Date(Date.UTC(p[0],p[1]-2,1)); return t.toISOString().slice(0,7); };
 F.fuelFills = (car, ym) => { const f=S.fuel.find(x=>x.carId===car.id && x.month===ym); let out;
-  if(f) out=(f.items||[]).map(i=>({date:i.date, odo:(i.odo==null||i.odo==='')?null:Number(i.odo), liters:Number(i.liters)||0, cost:Number(i.cost)||0, note:i.note||''}));
-  else { const ids=F.carVehicles(car).map(v=>v.id); out=S.logs.filter(l=>ids.includes(l.vehicleId) && String(l.date).slice(0,7)===ym).map(l=>({date:String(l.date).slice(0,10), odo:(l.odo==null||l.odo==='')?null:Number(l.odo), liters:Number(l.liters)||0, cost:Number(l.cost)||0, note:l.note||''})); }
+  if(f) out=(f.items||[]).map((i,ix)=>({date:i.date, odo:(i.odo==null||i.odo==='')?null:Number(i.odo), liters:Number(i.liters)||0, cost:Number(i.cost)||0, note:i.note||'', ix, odo0:i.odo0}));
+  else { const ids=F.carVehicles(car).map(v=>v.id); out=S.logs.filter(l=>ids.includes(l.vehicleId) && String(l.date).slice(0,7)===ym).map(l=>({date:String(l.date).slice(0,10), odo:(l.odo==null||l.odo==='')?null:Number(l.odo), liters:Number(l.liters)||0, cost:Number(l.cost)||0, note:l.note||'', logId:l.id, odo0:l.odo0})); }
   return out.sort((x,y)=>x.date<y.date?-1:x.date>y.date?1:(x.odo||0)-(y.odo||0)); };
-F.fuelKm = (car, ym) => { const cur=F.fuelFills(car,ym), rd=cur.filter(x=>x.odo>0); if(!rd.length) return {ok:false, why:cur.length?'alimentările nu au km de bord':''};
-  const prev=F.fuelFills(car,F.prevMonth(ym)).filter(x=>x.odo>0), end=rd[rd.length-1]; let start=prev.length?prev[prev.length-1]:null, fromPrev=!!start;
-  if(!start || !(start.odo<end.odo)){ start=rd[0]; fromPrev=false; }
-  if(rd.length<2 && !fromPrev) return {ok:false, why:'o singură citire de km în lună'};
+/* ---------- citiri de kilometraj ("km la zi") ----------
+   Trei surse, puse pe aceeasi axa a timpului: citirile introduse pe masina (car.odoLog), alimentarile din fisierul lunar si cele din "Km si alimentari". */
+/* o masina salvata din formular sau din import nu are voie sa piarda citirile de km deja introduse */
+F.keepOdo = car => { if(car && car.odoLog===undefined){ const ex=S.cars.find(c=>c.id===car.id); if(ex && ex.odoLog) car.odoLog=ex.odoLog; } return car; };
+F.odoSort = a => a.sort((x,y)=>x.date<y.date?-1:x.date>y.date?1:x.odo-y.odo);
+F.odoManual = car => (car.odoLog||[]).filter(x=>x && x.date && Number(x.odo)>0).map(x=>({date:x.date, odo:Number(x.odo), src:'citire', by:x.by||''}));
+F.odoAll = car => { const out=F.odoManual(car), ids=F.carVehicles(car).map(v=>v.id);
+  S.fuel.filter(f=>f.carId===car.id).forEach(f=>(f.items||[]).forEach(i=>{ if(Number(i.odo)>0) out.push({date:i.date, odo:Number(i.odo), src:'alimentare'}); }));
+  S.logs.filter(l=>ids.includes(l.vehicleId) && Number(l.odo)>0).forEach(l=>out.push({date:String(l.date).slice(0,10), odo:Number(l.odo), src:'jurnal'}));
+  return F.odoSort(out); };
+F.odoLast = car => { const a=F.odoAll(car); return a.length?a[a.length-1]:null; };
+/* citirile unei luni care nu sunt alimentari ale ei: cele de pe masina si, daca luna are fisier, cele din "Km si alimentari" */
+F.odoExtra = (car, ym) => { const out=F.odoManual(car).filter(x=>x.date.slice(0,7)===ym);
+  if(S.fuel.some(f=>f.carId===car.id && f.month===ym)){ const ids=F.carVehicles(car).map(v=>v.id); S.logs.filter(l=>ids.includes(l.vehicleId) && String(l.date).slice(0,7)===ym && Number(l.odo)>0).forEach(l=>out.push({date:String(l.date).slice(0,10), odo:Number(l.odo), src:'jurnal'})); }
+  return F.odoSort(out); };
+/* Km reali: intre prima si ultima citire a lunii, de orice fel (sau de la ultima citire din luna dinainte), adusi la zilele lucratoare ale lunii.
+   Consumul: doar intre alimentari, de la plin la plin, ca litrii sa acopere exact kilometrii. */
+F.fuelKm = (car, ym) => { const cur=F.fuelFills(car,ym), rd=cur.filter(x=>x.odo>0), pm=F.prevMonth(ym), prevF=F.fuelFills(car,pm).filter(x=>x.odo>0), ex=F.odoExtra(car,ym);
+  const pt=x=>({date:x.date, odo:x.odo}), all=F.odoSort(rd.map(pt).concat(ex)), prevAll=F.odoSort(prevF.map(pt).concat(F.odoExtra(car,pm)));
+  if(!all.length) return {ok:false, why:cur.length?'alimentările nu au km de bord':''};
+  const end=all[all.length-1]; let start=prevAll.length?prevAll[prevAll.length-1]:null, fromPrev=!!start;
+  if(!start || !(start.odo<end.odo)){ start=all[0]; fromPrev=false; }
+  if(all.length<2 && !fromPrev) return {ok:false, why:'o singură citire de km în lună'};
   const km=end.odo-start.odo, wd=F.wdBetween(start.date,end.date); if(!(km>0) || !wd) return {ok:false, why:'km de bord neclari'};
-  let desc=false; for(let i=1;i<rd.length;i++) if(rd[i].odo<rd[i-1].odo) desc=true;
-  const liters=cur.filter(x=>fromPrev || x.date>start.date || (x.date===start.date && x!==start && (x.odo||0)>start.odo)).filter(x=>x.date<=end.date).reduce((t,x)=>t+x.liters,0);
-  const md=F.monthDays(ym), perDay=km/wd; return {ok:true, km, from:start.date, to:end.date, fromPrev, wd, perDay, kmMonth:perDay*md, liters, cons:liters>0?liters/km*100:null, desc}; };
+  let desc=false; const chain=(fromPrev?[start]:[]).concat(all); for(let i=1;i<chain.length;i++) if(chain[i].odo<chain[i-1].odo) desc=true;
+  let cs=prevF.length?prevF[prevF.length-1]:null, cPrev=!!cs, liters=0, consKm=0, cons=null, sus=desc; const ce=rd.length?rd[rd.length-1]:null;
+  if(ce && (!cs || !(cs.odo<ce.odo))){ cs=rd[0]; cPrev=false; }
+  if(ce && cs && ce.odo>cs.odo){ consKm=ce.odo-cs.odo;
+    liters=cur.filter(x=>cPrev || x.date>cs.date || (x.date===cs.date && x!==cs && (x.odo||0)>cs.odo)).filter(x=>x.date<=ce.date).reduce((t,x)=>t+x.liters,0); cons=liters>0?liters/consKm*100:null;
+    const seq=(cPrev?[cs]:[]).concat(rd); for(let i=1;i<seq.length;i++){ const d=seq[i].odo-seq[i-1].odo; if(d>0 && seq[i].liters>0 && F.odoBad(seq[i].liters/d*100)) sus=true; } }
+  const md=F.monthDays(ym), perDay=km/wd; return {ok:true, km, from:start.date, to:end.date, fromPrev, wd, perDay, kmMonth:perDay*md, liters, consKm, cons, desc, sus:sus || perDay>900, extra:ex.length}; };
 /* km reali fata de ruta, pentru marcajul din Flota: cea mai recenta luna (din ultimele 3) in care masina are km de bord */
 F.kmTol = () => { const t=Number(S.settings.kmTol); return t>0?t:15; };
 F.kmCheck = v => { const car=F.carOf(v); if(!car) return null; const now=F.today().slice(0,7), m1=F.prevMonth(now), m2=F.prevMonth(m1), tol=F.kmTol();
   for(const ym of [now,m1,m2]){ const k=F.fuelKm(car,ym); if(!k.ok) continue; const kmE=F.carKmMonth(car,ym); if(!(kmE>0)) return null;
-    const pct=(k.kmMonth-kmE)/kmE*100; return {ym, k, kmE, pct, tol, over:pct>tol, under:pct<-tol, flag:Math.abs(pct)>tol}; }
+    const pct=(k.kmMonth-kmE)/kmE*100; return {ym, k, kmE, pct, tol, over:pct>tol, under:pct<-tol, sus:!!k.sus, flag:!!k.sus || Math.abs(pct)>tol}; }
   return null; };
 /* din ce se compune diferenta real - estimat (lei): km in plus, consum, pret, carburant ramas in rezervor de la o luna la alta */
 F.fuelSplit = (kmE, cE, pE, cost, litersM, k) => { if(!(kmE>0) || !k || !k.ok || !k.cons || !(litersM>0) || !(cost>0)) return null; const pR=cost/litersM, kmR=k.kmMonth, cR=k.cons;
@@ -313,7 +338,8 @@ const Local = {
     const me=S.users.find(u=>S.user && u.id===S.user.id); if(me) S.user=me;
     const vis=F.visibleProjects(); S.vehicles=this.d.vehicles.filter(v=>vis.includes(v.project)); S.logs=this.d.logs.filter(l=>vis.includes(l.project));
     S.cars=(this.d.cars||[]).slice(); S.costs=F.isAdmin()?(this.d.costs||[]).slice():[]; S.fuel=F.isAdmin()?(this.d.fuel||[]).slice():[]; S.emps=(this.d.emps||[]).filter(e=>vis.includes(e.project)); S.carsLoaded=true; S.peopleLoaded=true; F.onData(); },
-  async saveCar(car,cost){ const up=(arr,x)=>{ const i=arr.findIndex(y=>y.id===x.id); if(i>=0) arr[i]=x; else arr.push(x); };
+  async saveCarOdo(id,odoLog){ const c=(this.d.cars||[]).find(x=>x.id===id); if(c){ c.odoLog=odoLog; this.save(); this.push(); } },
+  async saveCar(car,cost){ F.keepOdo(car); const up=(arr,x)=>{ const i=arr.findIndex(y=>y.id===x.id); if(i>=0) arr[i]=x; else arr.push(x); };
     this.d.cars=this.d.cars||[]; this.d.costs=this.d.costs||[]; up(this.d.cars,car); if(cost) up(this.d.costs,Object.assign({id:car.id},cost)); this.save(); this.push(); },
   async saveCost(id,o){ this.d.costs=(this.d.costs||[]).filter(x=>x.id!==id); this.d.costs.push(Object.assign({}, o, {id})); this.save(); this.push(); },
   async deleteCost(id){ this.d.costs=(this.d.costs||[]).filter(x=>x.id!==id); this.save(); this.push(); },
@@ -323,7 +349,7 @@ const Local = {
   async saveFuel(docs){ this.d.fuel=this.d.fuel||[]; docs.forEach(x=>{ const i=this.d.fuel.findIndex(y=>y.id===x.id); if(i>=0) this.d.fuel[i]=x; else this.d.fuel.push(x); }); this.save(); this.push(); },
   async deleteFuel(id){ this.d.fuel=(this.d.fuel||[]).filter(x=>x.id!==id); this.save(); this.push(); },
   async bulkEmps(list){ this.d.emps=this.d.emps||[]; list.forEach(e=>{ const i=this.d.emps.findIndex(x=>x.id===e.id); if(i>=0) this.d.emps[i]=e; else this.d.emps.push(e); }); this.save(); this.push(); },
-  async bulkCars(list){ const up=(arr,x)=>{ const i=arr.findIndex(y=>y.id===x.id); if(i>=0) arr[i]=x; else arr.push(x); }; this.d.cars=this.d.cars||[]; this.d.costs=this.d.costs||[];
+  async bulkCars(list){ list.forEach(x=>F.keepOdo(x.car)); const up=(arr,x)=>{ const i=arr.findIndex(y=>y.id===x.id); if(i>=0) arr[i]=x; else arr.push(x); }; this.d.cars=this.d.cars||[]; this.d.costs=this.d.costs||[];
     list.forEach(x=>{ up(this.d.cars,x.car); if(x.cost) up(this.d.costs,Object.assign({id:x.car.id},x.cost)); }); this.save(); this.push(); },
   async saveSettings(s){ this.d.settings=s; this.save(); this.push(); },
   async saveVehicle(v){ const i=this.d.vehicles.findIndex(x=>x.id===v.id); if(i>=0) this.d.vehicles[i]=v; else this.d.vehicles.push(v); this.save(); this.push(); },
@@ -445,7 +471,8 @@ const Fb = {
   async deleteVehicle(v){ await this.fs.doc('projects/'+v.project+'/vehicles/'+v.id).delete(); },
   async saveLog(l){ const data=Object.assign({}, l); delete data.id; await this.fs.doc('projects/'+l.project+'/logs/'+l.id).set(data); },
   async deleteLog(l){ await this.fs.doc('projects/'+l.project+'/logs/'+l.id).delete(); },
-  async saveCar(car,cost){
+  async saveCarOdo(id,odoLog){ const c=S.cars.find(x=>x.id===id); if(!c) return; const data=Object.assign({}, c, {odoLog}); delete data.id; await this.fs.doc('cars/'+id).set(data); },
+  async saveCar(car,cost){ F.keepOdo(car);
     const data=Object.assign({}, car); delete data.id; const b=this.fs.batch();
     b.set(this.fs.doc('cars/'+car.id), data); if(cost) b.set(this.fs.doc('carCosts/'+car.id), cost); await b.commit();
   },
@@ -467,7 +494,7 @@ const Fb = {
   async saveFuel(docs){ await this.bulk(docs.map(x=>{ const o=Object.assign({}, x); delete o.id; return ['carFuel/'+x.id, o]; })); },
   async deleteFuel(id){ await this.fs.doc('carFuel/'+id).delete(); },
   async bulkEmps(list){ await this.bulk(list.map(e=>{ const d=Object.assign({}, e); delete d.id; return ['projects/'+e.project+'/employees/'+e.id, d]; })); },
-  async bulkCars(list){ const ops=[]; list.forEach(x=>{ const d=Object.assign({}, x.car); delete d.id; ops.push(['cars/'+x.car.id, d]); if(x.cost) ops.push(['carCosts/'+x.car.id, x.cost]); }); await this.bulk(ops); },
+  async bulkCars(list){ const ops=[]; list.forEach(x=>{ F.keepOdo(x.car); const d=Object.assign({}, x.car); delete d.id; ops.push(['cars/'+x.car.id, d]); if(x.cost) ops.push(['carCosts/'+x.car.id, x.cost]); }); await this.bulk(ops); },
   async saveUser(u,pin){
     const b=this.fs.batch();
     b.set(this.fs.doc('users/'+u.id), {name:u.name, role:u.role, projects:u.projects||[], active:u.active!==false});
