@@ -175,8 +175,14 @@ F.plateId = p => String(p||'').toUpperCase().replace(/[^A-Z0-9]/g,'');
 F.plateFmt = p => String(p||'').toUpperCase().replace(/\s+/g,' ').trim();
 /* ---------- transport extern (firma de transport, sofer care nu e angajat) + responsabili de proiect ---------- */
 F.isExt = v => !!(v && v.ext);
+/* masina personala a unui angajat care ia si colegi: nu e in registru, fara ITP si fara km; doar cardul de carburant */
+F.isPers = v => !!(v && v.pers);
+F.noReg = v => !!(v && (v.ext || v.pers));
+F.persCost = v => F.costOf('pers_'+v.id);
+/* cati oameni transporta ruta: pasagerii si soferul angajat (la firmele externe, doar pasagerii) */
+F.people = v => (v.passengers||[]).length + ((!v.ext && (v.driverEmpId || v.driver))?1:0);
 F.carrier = id => (S.settings.carriers||[]).find(c=>c.id===id) || null;
-F.vName = v => v.plate || (F.isExt(v) ? ((F.carrier(v.carrierId)||{}).name || 'Transport extern') : '');
+F.vName = v => v.plate || (F.isExt(v) ? ((F.carrier(v.carrierId)||{}).name || 'Transport extern') : (F.isPers(v) ? 'Mașina lui '+(v.driver||'…') : ''));
 F.projResp = p => (S.settings.projInfo||{})[p] || {};
 F.TARIFF = { km:'lei / km', cursa:'lei / cursă tur-retur', zi:'lei / zi', luna:'lei / lună (fix)' };
 F.extCost = v => F.costOf('ext_'+v.id);
@@ -184,12 +190,12 @@ F.extKmMonth = (v,ym) => (Number(v.routeKm)||0)*2*F.trips(v)*F.monthDays(ym);
 F.extEst = (v,ym) => { const c=F.extCost(v), t=c?Number(c.tVal)||0:0; if(!t) return null; const d=F.monthDays(ym);
   return c.tType==='km' ? t*F.extKmMonth(v,ym) : c.tType==='cursa' ? t*F.trips(v)*d : c.tType==='zi' ? t*d : t; };
 F.extInv = (cid,ym) => { const c=F.costOf('extinv_'+cid), x=c&&c.inv?c.inv[ym]:null; return (x==null||x==='')?null:Number(x); };
-F.carOf = v => { if(F.isExt(v)) return null; const id=F.plateId(v.plate); return id ? S.cars.find(c=>c.id===id) : null; };
+F.carOf = v => { if(F.noReg(v)) return null; const id=F.plateId(v.plate); return id ? S.cars.find(c=>c.id===id) : null; };
 F.seatsOf = v => { const c=F.carOf(v); return Number(c?c.seats:v.seats)||0; };
 F.itpOf = v => { const c=F.carOf(v); return (c?c.itp:v.itp)||''; };
 F.costOf = id => S.costs.find(c=>c.id===id) || null;
 F.canEditCars = () => !!S.user && (S.user.role==='admin' || S.user.role==='operator');
-F.carVehicles = car => S.vehicles.filter(v=>!v.ext && F.plateId(v.plate)===car.id);
+F.carVehicles = car => S.vehicles.filter(v=>!F.noReg(v) && F.plateId(v.plate)===car.id);
 F.kmContractYear = c => { if(!c || !(Number(c.kmContract)>0)) return null; if(c.kmUnit!=='total') return Number(c.kmContract);
   if(!c.from || !c.to) return null; const days=(new Date(c.to)-new Date(c.from))/86400000; return days>0 ? Number(c.kmContract)/(days/365.25) : null; };
 /* costuri: carburant estimat din ruta si zilele lucratoare ale lunii, carburant real din fisierul lunar de alimentari */
@@ -299,13 +305,13 @@ F.empVehicle = id => S.vehicles.find(v=>v.driverEmpId===id || (v.passengers||[])
 F.empCar = id => { const v=F.empVehicle(id); if(v) return {plate:F.vName(v), driver:v.driver, role:v.driverEmpId===id?'șofer':'pasager', v};
   const c=S.cars.find(x=>x.driverEmpId===id); return c?{plate:c.plate, driver:c.driver, role:'șofer', v:null}:null; };
 F.driverLoc = car => { if(!car) return null; const e=car.driverEmpId && S.emps.find(x=>x.id===car.driverEmpId); const l=(e&&e.loc)||car.driverLoc; return (l&&l.lat!=null)?l:null; };
-F.occupied = v => (v.passengers||[]).length + ((S.settings.driverSeat && !v.ext)?1:0);
+F.occupied = v => (v.passengers||[]).length + ((S.settings.driverSeat && !F.noReg(v))?1:0);
 F.freeSeats = v => F.seatsOf(v) - F.occupied(v);
 // o cursa = tur-retur: traseul parcurs dus si intors
 F.trips = v => (v.roundTrips==null || v.roundTrips==='') ? 1 : (Number(v.roundTrips)||0);
 F.kmYear = v => (Number(v.routeKm)||0) * 2 * F.trips(v) * (Number(S.settings.workDays)||0);
 F.itpBadge = iso => { const d=F.daysTo(iso); if(d==null) return {cls:'b-bad', txt:'lipsă'}; return {cls: d<7?'b-bad':(d<=30?'b-warn':'b-ok'), txt:F.fmtDate(iso), days:d}; };
-F.itpStatus = v => F.isExt(v) ? {ext:true, cls:'b-ok', txt:'—'} : F.itpBadge(F.itpOf(v));
+F.itpStatus = v => F.noReg(v) ? {ext:true, cls:'b-ok', txt:'—'} : F.itpBadge(F.itpOf(v));
 F.vehicleStats = function(v){
   const ls=S.logs.filter(l=>l.vehicleId===v.id).sort((a,b)=> a.date<b.date?-1:a.date>b.date?1:(a.odo-b.odo));
   const r={ n:ls.length, lastOdo:null, lastDate:null, kmMonth:null, cons:null, cost:0, estMonth:F.kmYear(v)/12 };
