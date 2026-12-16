@@ -202,6 +202,8 @@ F.itpOf = v => { const c=F.carOf(v); return (c?c.itp:v.itp)||''; };
 F.costOf = id => S.costs.find(c=>c.id===id) || null;
 F.canEditCars = () => !!S.user && (S.user.role==='admin' || S.user.role==='operator');
 F.carVehicles = car => S.vehicles.filter(v=>!F.noReg(v) && F.plateId(v.plate)===car.id);
+/* proiectele unei masini: cel scris pe masina, apoi cele ale rutelor pe care merge (fara dubluri) */
+F.carProjects = car => { const out=[]; if(car.project) out.push(car.project); F.carVehicles(car).forEach(v=>{ if(v.project && out.indexOf(v.project)<0) out.push(v.project); }); return out; };
 F.kmContractYear = c => { if(!c || !(Number(c.kmContract)>0)) return null; if(c.kmUnit!=='total') return Number(c.kmContract);
   if(!c.from || !c.to) return null; const days=(new Date(c.to)-new Date(c.from))/86400000; return days>0 ? Number(c.kmContract)/(days/365.25) : null; };
 /* costuri: carburant estimat din ruta si zilele lucratoare ale lunii, carburant real din fisierul lunar de alimentari */
@@ -270,7 +272,7 @@ F.fuelFills = (car, ym) => { const f=S.fuel.find(x=>x.carId===car.id && x.month=
 /* o masina salvata din formular sau din import nu are voie sa piarda citirile de km deja introduse */
 F.keepOdo = car => { if(car && car.odoLog===undefined){ const ex=S.cars.find(c=>c.id===car.id); if(ex && ex.odoLog) car.odoLog=ex.odoLog; } return car; };
 F.odoSort = a => a.sort((x,y)=>x.date<y.date?-1:x.date>y.date?1:x.odo-y.odo);
-F.odoManual = car => (car.odoLog||[]).filter(x=>x && x.date && Number(x.odo)>0).map(x=>({date:x.date, time:x.time||'', odo:Number(x.odo), src:'citire', by:x.by||''}));
+F.odoManual = car => (car.odoLog||[]).filter(x=>x && x.date && Number(x.odo)>0).map(x=>({date:x.date, time:x.time||'', odo:Number(x.odo), src:'citire', by:x.by||'', note:x.note||''}));
 F.odoAll = car => { const out=F.odoManual(car), ids=F.carVehicles(car).map(v=>v.id);
   S.fuel.filter(f=>f.carId===car.id).forEach(f=>(f.items||[]).forEach((i,ix)=>{ if(Number(i.odo)>0) out.push({date:i.date, odo:Number(i.odo), src:'alimentare', key:f.month+'#'+ix}); }));
   S.logs.filter(l=>ids.includes(l.vehicleId) && Number(l.odo)>0).forEach(l=>out.push({date:String(l.date).slice(0,10), odo:Number(l.odo), src:'jurnal', key:'L'+l.id}));
@@ -333,6 +335,21 @@ F.fuelKm = (car, ym) => { const mk=F.odoMarks(car), pm=F.prevMonth(ym), cur=F.fu
   if(ce && (!cs || !(cs.odo<ce.odo))) cs=rd[0];
   if(ce && cs && ce.odo>cs.odo){ consKm=ce.odo-cs.odo; liters=comb.slice(comb.indexOf(cs)+1, comb.indexOf(ce)+1).reduce((t,x)=>t+x.liters,0); cons=liters>0?liters/consKm*100:null; if(F.odoBad(cons)) cons=null; }
   return {ok:true, km, from:start.date, to:end.date, fromPrev, wd, perDay, kmMonth:perDay*md, liters, consKm, cons, desc:false, sus:false, ign, extra:ex.length}; };
+/* Toate citirile si alimentarile unei masini de la data „from”, pe aceeasi axa a timpului (pagina „Km si alimentari”).
+   diff = km de la citirea buna dinainte; cons = litrii pusi de la alimentarea buna dinainte ÷ km dintre cele doua; ign = citire ignorata ca gresita */
+F.odoFeed = (car, from) => { const bad=F.odoMarks(car).bad, now=F.today().slice(0,7), rows=[]; let ym=F.prevMonth(String(from).slice(0,7));
+  for(let g=0; g<36 && ym<=now; g++){
+    F.fuelFills(car,ym).forEach(x=>{ const l=x.logId?S.logs.find(z=>z.id===x.logId):null; rows.push({date:x.date, time:'', odo:x.odo>0?x.odo:null, liters:x.liters||0, cost:x.cost||0, note:x.note||'', by:l?(l.by||''):'', fill:x.liters>0, src:x.logId?'jurnal':'alimentare', logId:x.logId||'', project:l?l.project:'', key:F.fillKey(ym,x)}); });
+    F.odoExtra(car,ym).forEach(e=>{ const l=e.src==='jurnal'?S.logs.find(z=>'L'+z.id===e.key):null; rows.push({date:e.date, time:e.time||'', odo:e.odo, liters:l?Number(l.liters)||0:0, cost:l?Number(l.cost)||0:0, note:l?(l.note||''):(e.note||''), by:e.by||(l?l.by:'')||'', fill:false, src:e.src, logId:l?l.id:'', project:l?l.project:'', key:e.key||''}); });
+    const p=ym.split('-').map(Number); ym=new Date(Date.UTC(p[0],p[1],1)).toISOString().slice(0,7); }
+  rows.sort((a,b)=>a.date<b.date?-1:a.date>b.date?1:(a.odo||0)-(b.odo||0));
+  let last=null, lastF=null, acc=0;
+  rows.forEach(r=>{ r.ign=!!(r.key && bad.has(r.key)); r.diff=null; r.cons=null; if(r.fill) acc+=r.liters;
+    if(r.odo>0 && !r.ign){ if(last!=null) r.diff=r.odo-last; last=r.odo;
+      if(r.fill){ if(lastF!=null && r.odo>lastF && acc>0){ const c=acc/(r.odo-lastF)*100; r.cons=F.odoBad(c)?null:c; } lastF=r.odo; acc=0; } } });
+  return rows.filter(r=>r.date>=from); };
+/* luna cea mai recenta (din ultimele trei) in care masina are km de bord: pentru rezumatul din „Km si alimentari” */
+F.kmNow = car => { const now=F.today().slice(0,7), m1=F.prevMonth(now), m2=F.prevMonth(m1); for(const ym of [now,m1,m2]){ const k=F.fuelKm(car,ym); if(k.ok || k.bad) return {ym, k}; } return {ym:now, k:F.fuelKm(car,now)}; };
 /* km reali fata de ruta, pentru marcajul din Flota: cea mai recenta luna (din ultimele 3) in care masina are km de bord */
 F.kmTol = () => { const t=Number(S.settings.kmTol); return t>0?t:15; };
 F.kmCheck = v => { const car=F.carOf(v); if(!car) return null; const now=F.today().slice(0,7), m1=F.prevMonth(now), m2=F.prevMonth(m1), tol=F.kmTol();
@@ -431,10 +448,10 @@ function seedDemo(){
     mk('LCW','B 002 DEM','Șofer Demo 2','',plus(20),[['Zidurile','DB'],['Drăgăneasca','GR']]),
     mk('LCW','B 003 DEM','Șofer Demo 3','','',[['Trestieni','GR']])
   ];
-  const v0=vehicles[0], logs=[
-    {id:F.uid(),vehicleId:v0.id,project:'ADR',date:plus(-30),odo:120000,liters:null,cost:null,note:'citire inițială',by:'demo'},
-    {id:F.uid(),vehicleId:v0.id,project:'ADR',date:plus(-15),odo:121650,liters:140,cost:1050,note:'',by:'demo'},
-    {id:F.uid(),vehicleId:v0.id,project:'ADR',date:plus(-1),odo:123240,liters:132,cost:990,note:'',by:'demo'}];
+  const v0=vehicles[1], logs=[
+    {id:F.uid(),vehicleId:v0.id,project:v0.project,date:plus(-30),odo:120000,liters:null,cost:null,note:'citire inițială',by:'demo'},
+    {id:F.uid(),vehicleId:v0.id,project:v0.project,date:plus(-15),odo:121650,liters:140,cost:1050,note:'',by:'demo'},
+    {id:F.uid(),vehicleId:v0.id,project:v0.project,date:plus(-1),odo:123240,liters:132,cost:990,note:'',by:'demo'}];
   [['LCW','Angajat fără mașină 1','Tărtășești','DB'],['LCW','Angajat fără mașină 2','Joița','GR'],['ADR','Angajat fără mașină 3','Ghimpați','DB']].forEach(a=>{ const l=loc(a[2],a[3]); emps.push({id:F.uid(), project:a[0], name:a[1], loc:l, note:''}); });
   cars.push({id:'B004DEM', plate:'B 004 DEM', model:'Microbuz demo', seats:9, itp:plus(200), note:'fără rută'});
   const costs=[{id:'B001DEM', kmContract:120000, kmUnit:'total', from:plus(-365), to:plus(730), costMonth:3200, cardLimit:2500},
