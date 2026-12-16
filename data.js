@@ -52,6 +52,12 @@ F.encodePoly = function(pts){
   for(const p of pts){ const la=Math.round(p[0]*1e5), ln=Math.round(p[1]*1e5); out+=enc(la-pl)+enc(ln-pg); pl=la; pg=ln; }
   return out;
 };
+/* cel mai apropiat punct de pe o linie [[lat,lng],…] fata de p {lat,lng}; d in km (proiectie plana, buna la distante de zeci de km) */
+F.nearLine = function(p, pts){ if(!pts || !pts.length) return null; const kx=111.32*Math.cos(p.lat*Math.PI/180), ky=110.57, X=q=>[(q[1]-p.lng)*kx, (q[0]-p.lat)*ky];
+  let best={d:Infinity, lat:pts[0][0], lng:pts[0][1]};
+  for(let i=0;i<pts.length;i++){ const a=X(pts[i]), b=i+1<pts.length?X(pts[i+1]):a, dx=b[0]-a[0], dy=b[1]-a[1], l2=dx*dx+dy*dy; let t=l2?-(a[0]*dx+a[1]*dy)/l2:0; t=Math.max(0,Math.min(1,t));
+    const x=a[0]+t*dx, y=a[1]+t*dy, d=Math.sqrt(x*x+y*y); if(d<best.d) best={d, lat:p.lat+y/ky, lng:p.lng+x/kx}; }
+  return best; };
 F.decodePoly = function(str){
   const pts=[]; let i=0, la=0, ln=0;
   const next=()=>{ let r=0, s=0, b; do{ b=str.charCodeAt(i++)-63; r|=(b&0x1f)<<s; s+=5; }while(b>=0x20); return (r&1)?~(r>>1):(r>>1); };
@@ -264,37 +270,74 @@ F.fuelFills = (car, ym) => { const f=S.fuel.find(x=>x.carId===car.id && x.month=
 /* o masina salvata din formular sau din import nu are voie sa piarda citirile de km deja introduse */
 F.keepOdo = car => { if(car && car.odoLog===undefined){ const ex=S.cars.find(c=>c.id===car.id); if(ex && ex.odoLog) car.odoLog=ex.odoLog; } return car; };
 F.odoSort = a => a.sort((x,y)=>x.date<y.date?-1:x.date>y.date?1:x.odo-y.odo);
-F.odoManual = car => (car.odoLog||[]).filter(x=>x && x.date && Number(x.odo)>0).map(x=>({date:x.date, odo:Number(x.odo), src:'citire', by:x.by||''}));
+F.odoManual = car => (car.odoLog||[]).filter(x=>x && x.date && Number(x.odo)>0).map(x=>({date:x.date, time:x.time||'', odo:Number(x.odo), src:'citire', by:x.by||''}));
 F.odoAll = car => { const out=F.odoManual(car), ids=F.carVehicles(car).map(v=>v.id);
-  S.fuel.filter(f=>f.carId===car.id).forEach(f=>(f.items||[]).forEach(i=>{ if(Number(i.odo)>0) out.push({date:i.date, odo:Number(i.odo), src:'alimentare'}); }));
-  S.logs.filter(l=>ids.includes(l.vehicleId) && Number(l.odo)>0).forEach(l=>out.push({date:String(l.date).slice(0,10), odo:Number(l.odo), src:'jurnal'}));
+  S.fuel.filter(f=>f.carId===car.id).forEach(f=>(f.items||[]).forEach((i,ix)=>{ if(Number(i.odo)>0) out.push({date:i.date, odo:Number(i.odo), src:'alimentare', key:f.month+'#'+ix}); }));
+  S.logs.filter(l=>ids.includes(l.vehicleId) && Number(l.odo)>0).forEach(l=>out.push({date:String(l.date).slice(0,10), odo:Number(l.odo), src:'jurnal', key:'L'+l.id}));
+  const bad=F.odoMarks(car).bad; out.forEach(x=>{ if(x.key && bad.has(x.key)) x.ign=true; });
   return F.odoSort(out); };
-F.odoLast = car => { const a=F.odoAll(car); return a.length?a[a.length-1]:null; };
+/* ultima citire buna (cele ignorate ca gresite nu conteaza) */
+F.odoLast = car => { const a=F.odoAll(car).filter(x=>!x.ign); return a.length?a[a.length-1]:null; };
 /* citirile unei luni care nu sunt alimentari ale ei: cele de pe masina si, daca luna are fisier, cele din "Km si alimentari" */
 F.odoExtra = (car, ym) => { const out=F.odoManual(car).filter(x=>x.date.slice(0,7)===ym);
-  if(S.fuel.some(f=>f.carId===car.id && f.month===ym)){ const ids=F.carVehicles(car).map(v=>v.id); S.logs.filter(l=>ids.includes(l.vehicleId) && String(l.date).slice(0,7)===ym && Number(l.odo)>0).forEach(l=>out.push({date:String(l.date).slice(0,10), odo:Number(l.odo), src:'jurnal'})); }
+  if(S.fuel.some(f=>f.carId===car.id && f.month===ym)){ const ids=F.carVehicles(car).map(v=>v.id); S.logs.filter(l=>ids.includes(l.vehicleId) && String(l.date).slice(0,7)===ym && Number(l.odo)>0).forEach(l=>out.push({date:String(l.date).slice(0,10), odo:Number(l.odo), src:'jurnal', key:'L'+l.id})); }
   return F.odoSort(out); };
-/* Km reali: intre prima si ultima citire a lunii, de orice fel (sau de la ultima citire din luna dinainte), adusi la zilele lucratoare ale lunii.
-   Consumul: doar intre alimentari, de la plin la plin, ca litrii sa acopere exact kilometrii. */
-F.fuelKm = (car, ym) => { const cur=F.fuelFills(car,ym), rd=cur.filter(x=>x.odo>0), pm=F.prevMonth(ym), prevF=F.fuelFills(car,pm).filter(x=>x.odo>0), ex=F.odoExtra(car,ym);
-  const pt=x=>({date:x.date, odo:x.odo}), all=F.odoSort(rd.map(pt).concat(ex)), prevAll=F.odoSort(prevF.map(pt).concat(F.odoExtra(car,pm)));
-  if(!all.length) return {ok:false, why:cur.length?'alimentările nu au km de bord':''};
-  const end=all[all.length-1]; let start=prevAll.length?prevAll[prevAll.length-1]:null, fromPrev=!!start;
+/* ---------- km de bord scrisi gresit la alimentari ----------
+   Citirile introduse de mana pe masina (odoLog) sunt de incredere. Dintre citirile de la alimentari se pastreaza cel mai lung sir care
+   creste, nu depaseste F.KM_DAY_MAX km pe zi si da un consum posibil intre doua alimentari; restul sunt ignorate pana le corecteaza cineva. */
+F.KM_DAY_MAX = 1000;
+F.fillKey = (ym, x) => x.logId ? 'L'+x.logId : ym+'#'+x.ix;
+F._om = {};
+F.odoMarks = car => { const man=F.odoSort(F.odoManual(car).map(x=>({date:x.date, odo:x.odo}))), ids=F.carVehicles(car).map(v=>v.id), months={};
+  S.fuel.forEach(f=>{ if(f.carId===car.id) months[f.month]=1; }); S.logs.forEach(l=>{ if(ids.includes(l.vehicleId)) months[String(l.date).slice(0,7)]=1; });
+  const all=[], extra=[]; Object.keys(months).sort().forEach(ym=>{ F.fuelFills(car,ym).forEach(x=>all.push(Object.assign({key:F.fillKey(ym,x)}, x)));
+    if(S.fuel.some(f=>f.carId===car.id && f.month===ym)) S.logs.forEach(l=>{ if(ids.includes(l.vehicleId) && String(l.date).slice(0,7)===ym && Number(l.odo)>0) extra.push({date:String(l.date).slice(0,10), odo:Number(l.odo), key:'L'+l.id}); }); });
+  const sig=JSON.stringify([man, all.map(x=>[x.key,x.date,x.odo,x.liters]), extra]), c=F._om[car.id]; if(c && c.sig===sig) return c.res;
+  const res={bad:new Set(), conflict:false}; F._om[car.id]={sig, res};
+  for(let i=1;i<man.length;i++) if(man[i].odo<man[i-1].odo) res.conflict=true;
+  if(res.conflict) return res;                                   /* citirile de mana se contrazic intre ele: nu mai ghicim nimic */
+  const inMan=x=>{ let lo=-Infinity, hi=Infinity; man.forEach(m=>{ if(m.date<x.date && m.odo>lo) lo=m.odo; if(m.date>x.date && m.odo<hi) hi=m.odo; }); return x.odo>=lo && x.odo<=hi; };
+  const pre=[]; let acc=0; all.forEach((x,i)=>{ acc+=x.liters||0; pre[i]=acc; x.i=i; });
+  const nodes=all.filter(x=>x.odo>0); nodes.forEach(x=>{ if(!inMan(x)){ res.bad.add(x.key); x.out=true; } });
+  const nd=nodes.filter(x=>!x.out), day=d=>Date.parse(d+'T00:00:00Z')/86400000;
+  const okStep=(a,b)=>{ const d=b.odo-a.odo; if(d<0) return false; if(d>F.KM_DAY_MAX*(day(b.date)-day(a.date)+1)) return false;
+    const lit=pre[b.i]-pre[a.i]; return !(d>0 && b.liters>0 && lit>0 && F.odoBad(lit/d*100)); };
+  /* la acelasi numar de citiri pastrate castiga sirul care acopera mai multe zile, apoi cel cu mai putini km */
+  const best=nd.map(x=>({len:1, d0:day(x.date), start:x.odo, prev:-1}));
+  nd.forEach((b,i)=>{ for(let j=0;j<i;j++){ if(!okStep(nd[j],b)) continue; const c2=best[j], q=best[i]; if(c2.len+1>q.len || (c2.len+1===q.len && (c2.d0<q.d0 || (c2.d0===q.d0 && c2.start>q.start)))) best[i]={len:c2.len+1, d0:c2.d0, start:c2.start, prev:j}; } });
+  let e=-1; nd.forEach((b,i)=>{ if(e<0){ e=i; return; } const p=best[e], q=best[i], cp=day(nd[e].date)-p.d0, cq=day(b.date)-q.d0; if(q.len>p.len || (q.len===p.len && (cq>cp || (cq===cp && (b.odo-q.start)<=(nd[e].odo-p.start))))) e=i; });
+  const keep=new Set(), solo=e>=0 && best[e].len===1 && nd.length>1;      /* nicio citire nu se potriveste cu alta: nu avem pe care s-o credem */
+  while(e>=0 && !solo){ keep.add(nd[e].key); e=best[e].prev; }
+  nd.forEach(x=>{ if(!keep.has(x.key)) res.bad.add(x.key); });
+  /* citirile din „Km si alimentari” ale unei luni cu fisier: raman doar daca se asaza intre citirile bune */
+  const good=F.odoSort(man.concat(nd.filter(x=>keep.has(x.key)).map(x=>({date:x.date, odo:x.odo}))));
+  extra.forEach(x=>{ let lo=-Infinity, hi=Infinity; good.forEach(g=>{ if(g.date<x.date && g.odo>lo) lo=g.odo; if(g.date>x.date && g.odo<hi) hi=g.odo; }); if(x.odo<lo || x.odo>hi) res.bad.add(x.key); });
+  return res; };
+/* Km reali: intre prima si ultima citire buna a lunii, de orice fel (sau de la ultima citire din luna dinainte), adusi la zilele lucratoare ale lunii.
+   Consumul: doar intre alimentari, de la plin la plin, ca litrii sa acopere exact kilometrii.
+   Raspuns fara km (ok:false) cu bad:true = exista citiri, dar sunt gresite: cine cheama foloseste estimarea din ruta. */
+F.fuelKm = (car, ym) => { const mk=F.odoMarks(car), pm=F.prevMonth(ym), cur=F.fuelFills(car,ym), prevAll=F.fuelFills(car,pm), isBad=(m,x)=>mk.bad.has(F.fillKey(m,x));
+  const rdAll=cur.filter(x=>x.odo>0), rd=rdAll.filter(x=>!isBad(ym,x)), prevF=prevAll.filter(x=>x.odo>0 && !isBad(pm,x));
+  const exAll=F.odoExtra(car,ym), ex=exAll.filter(x=>!(x.key && mk.bad.has(x.key))), exP=F.odoExtra(car,pm).filter(x=>!(x.key && mk.bad.has(x.key)));
+  const ign=(rdAll.length-rd.length)+(exAll.length-ex.length), no=why=>({ok:false, why:(ign||mk.conflict)?'km de bord greșiți':why, bad:!!(ign||mk.conflict), ign});
+  const pt=x=>({date:x.date, odo:x.odo}), all=F.odoSort(rd.map(pt).concat(ex.map(pt))), prevPts=F.odoSort(prevF.map(pt).concat(exP.map(pt)));
+  if(!all.length) return no(cur.length?'alimentările nu au km de bord':'');
+  const end=all[all.length-1]; let start=prevPts.length?prevPts[prevPts.length-1]:null, fromPrev=!!start;
   if(!start || !(start.odo<end.odo)){ start=all[0]; fromPrev=false; }
-  if(all.length<2 && !fromPrev) return {ok:false, why:'o singură citire de km în lună'};
-  const km=end.odo-start.odo, wd=F.wdBetween(start.date,end.date); if(!(km>0) || !wd) return {ok:false, why:'km de bord neclari'};
+  if(all.length<2 && !fromPrev) return no('o singură citire de km în lună');
+  const km=end.odo-start.odo, wd=F.wdBetween(start.date,end.date); if(!(km>0) || !wd) return no('km de bord neclari');
   let desc=false; const chain=(fromPrev?[start]:[]).concat(all); for(let i=1;i<chain.length;i++) if(chain[i].odo<chain[i-1].odo) desc=true;
-  let cs=prevF.length?prevF[prevF.length-1]:null, cPrev=!!cs, liters=0, consKm=0, cons=null, sus=desc; const ce=rd.length?rd[rd.length-1]:null;
-  if(ce && (!cs || !(cs.odo<ce.odo))){ cs=rd[0]; cPrev=false; }
-  if(ce && cs && ce.odo>cs.odo){ consKm=ce.odo-cs.odo;
-    liters=cur.filter(x=>cPrev || x.date>cs.date || (x.date===cs.date && x!==cs && (x.odo||0)>cs.odo)).filter(x=>x.date<=ce.date).reduce((t,x)=>t+x.liters,0); cons=liters>0?liters/consKm*100:null;
-    const seq=(cPrev?[cs]:[]).concat(rd); for(let i=1;i<seq.length;i++){ const d=seq[i].odo-seq[i-1].odo; if(d>0 && seq[i].liters>0 && F.odoBad(seq[i].liters/d*100)) sus=true; } }
-  const md=F.monthDays(ym), perDay=km/wd; return {ok:true, km, from:start.date, to:end.date, fromPrev, wd, perDay, kmMonth:perDay*md, liters, consKm, cons, desc, sus:sus || perDay>900, extra:ex.length}; };
+  const md=F.monthDays(ym), perDay=km/wd; if(desc || perDay>900) return {ok:false, why:'km de bord greșiți', bad:true, ign};
+  /* consumul: de la ultima alimentare buna din luna dinainte (sau prima buna din luna) pana la ultima buna din luna; litrii alimentarilor cu km gresiti raman in calcul */
+  const comb=prevAll.concat(cur), ce=rd.length?rd[rd.length-1]:null; let cs=prevF.length?prevF[prevF.length-1]:null, liters=0, consKm=0, cons=null;
+  if(ce && (!cs || !(cs.odo<ce.odo))) cs=rd[0];
+  if(ce && cs && ce.odo>cs.odo){ consKm=ce.odo-cs.odo; liters=comb.slice(comb.indexOf(cs)+1, comb.indexOf(ce)+1).reduce((t,x)=>t+x.liters,0); cons=liters>0?liters/consKm*100:null; if(F.odoBad(cons)) cons=null; }
+  return {ok:true, km, from:start.date, to:end.date, fromPrev, wd, perDay, kmMonth:perDay*md, liters, consKm, cons, desc:false, sus:false, ign, extra:ex.length}; };
 /* km reali fata de ruta, pentru marcajul din Flota: cea mai recenta luna (din ultimele 3) in care masina are km de bord */
 F.kmTol = () => { const t=Number(S.settings.kmTol); return t>0?t:15; };
 F.kmCheck = v => { const car=F.carOf(v); if(!car) return null; const now=F.today().slice(0,7), m1=F.prevMonth(now), m2=F.prevMonth(m1), tol=F.kmTol();
-  for(const ym of [now,m1,m2]){ const k=F.fuelKm(car,ym); if(!k.ok) continue; const kmE=F.carKmMonth(car,ym); if(!(kmE>0)) return null;
-    const pct=(k.kmMonth-kmE)/kmE*100; return {ym, k, kmE, pct, tol, over:pct>tol, under:pct<-tol, sus:!!k.sus, flag:!!k.sus || Math.abs(pct)>tol}; }
+  for(const ym of [now,m1,m2]){ const k=F.fuelKm(car,ym); if(!k.ok){ if(k.bad) return {ym, k, kmE:F.carKmMonth(car,ym), pct:0, tol, over:false, under:false, sus:true, flag:true}; continue; } const kmE=F.carKmMonth(car,ym); if(!(kmE>0)) return null;
+    const pct=(k.kmMonth-kmE)/kmE*100; return {ym, k, kmE, pct, tol, over:pct>tol, under:pct<-tol, sus:false, flag:Math.abs(pct)>tol}; }
   return null; };
 /* din ce se compune diferenta real - estimat (lei): km in plus, consum, pret, carburant ramas in rezervor de la o luna la alta */
 F.fuelSplit = (kmE, cE, pE, cost, litersM, k) => { if(!(kmE>0) || !k || !k.ok || !k.cons || !(litersM>0) || !(cost>0)) return null; const pR=cost/litersM, kmR=k.kmMonth, cR=k.cons;
