@@ -491,7 +491,7 @@ const Local = {
     const fuel=(d.fuel||[]).concat(Object.keys(d.closed||{}).map(ym=>Object.assign({}, d.closed[ym], {id:'_close_'+ym, carId:'_close', month:ym, close:true})));
     return {settings:d.settings, users:d.users.map(pub), cars:d.cars||[], costs:d.costs||[], fuel, projects}; },
   async importAll(b, onStep){ const d=this.d, all=k=>[].concat.apply([], Object.keys(b.projects||{}).map(p=>((b.projects[p]||{})[k]||[]).map(x=>Object.assign({}, x, {project:p}))));
-    const lg=all('logs'), closed={}; (b.fuel||[]).filter(f=>f.close).forEach(f=>{ const x=Object.assign({}, f); delete x.id; closed[f.month]=x; });
+    const lg=all('logs'), closed={}; (b.fuel||[]).filter(f=>f.close).forEach(f=>{ const x=Object.assign({}, f); delete x.id; delete x.carId; delete x.close; closed[f.month]=x; });
     const next={cars:(b.cars||[]).slice(), costs:(b.costs||[]).slice(), fuel:(b.fuel||[]).filter(f=>!f.close), vehicles:all('vehicles'), emps:all('employees'), logs:lg.filter(l=>l.chg==null)};
     let set=0, del=0, same=0; const cmp=(o,n)=>{ const m={}; (o||[]).forEach(x=>{ m[x.id]=F.stable(x); }); const seen={}; (n||[]).forEach(x=>{ seen[x.id]=1; if(m[x.id]===undefined || m[x.id]!==F.stable(x)) set++; else same++; }); Object.keys(m).forEach(id=>{ if(!seen[id]) del++; }); };
     Object.keys(next).forEach(k=>cmp(d[k],next[k])); cmp(Object.keys(d.closed||{}).map(ym=>Object.assign({id:ym}, d.closed[ym])), Object.keys(closed).map(ym=>Object.assign({id:ym}, closed[ym])));
