@@ -214,43 +214,54 @@ F.kmContractYear = c => { if(!c || !(Number(c.kmContract)>0)) return null; if(c.
 /* ---------- program de lucru: ture care alterneaza de la o saptamana la alta ---------- */
 F.SHIFT_DEF = { s1:'06:00-14:30', s2:'14:30-23:00', mid:'08:30-17:00', ref:'2026-12-07', refA:1 };
 /* lista de schimburi: cele "in rotatie" trec saptamanal de la o tura la alta (Tura A, B, C...); cele fixe au mereu aceleasi ore */
-F.shiftCfg = () => { const s=S.settings.shifts||{}; let list, ref=s.ref||F.SHIFT_DEF.ref; const dir=Number(s.dir)===-1?-1:1;
+/* un proiect poate avea programul lui (settings.projShifts[proiect], aceeasi forma ca settings.shifts); altfel foloseste programul implicit */
+F.ownShifts = p => { const x=p?((S.settings||{}).projShifts||{})[p]:null; return (x && Array.isArray(x.list))?x:null; };
+F.shiftCfg = (proj) => { const own=F.ownShifts(proj), s=own||S.settings.shifts||{}; let list, ref=s.ref||F.SHIFT_DEF.ref; const dir=Number(s.dir)===-1?-1:1;
   if(Array.isArray(s.list)) list=s.list.map(x=>Object.assign({}, x));
   else { const o=Object.assign({}, F.SHIFT_DEF, s), a=Number(o.refA)===2?1:0; ref=o.ref;
     list=[{id:'s1',name:'Schimbul 1',hours:o.s1,rot:true,team:a},{id:'s2',name:'Schimbul 2',hours:o.s2,rot:true,team:1-a},{id:'mid',name:'Intermediar',hours:o.mid,rot:false}]; }
   const rot=list.filter(x=>x.rot), fix=list.filter(x=>!x.rot), used={};
   rot.forEach(x=>{ const t=(x.team===''||x.team==null)?-1:Number(x.team); if(Number.isInteger(t) && t>=0 && t<rot.length && !used[t]){ used[t]=1; x.team=t; } else x.team=null; });
   rot.forEach(x=>{ if(x.team==null){ let t=0; while(used[t]) t++; used[t]=1; x.team=t; } });
-  return {list, rot, fix, ref, dir}; };
+  return {list, rot, fix, ref, dir, own:!!own}; };
 F.teamLetter = i => String.fromCharCode(65+i);
-F.progNames = () => { const c=F.shiftCfg(); return c.rot.map((x,i)=>'Tura '+F.teamLetter(i)).concat(c.fix.map(x=>x.name)); };
+F.progNames = (proj) => { const c=F.shiftCfg(proj); return c.rot.map((x,i)=>'Tura '+F.teamLetter(i)).concat(c.fix.map(x=>x.name)); };
+/* toate programele, din programul implicit si din cele ale proiectelor (pentru liste si filtre) */
+F.shiftScopes = () => [''].concat(((S.settings||{}).projects||[]).filter(p=>F.ownShifts(p)));
+F.progNamesAll = () => { const out=[]; let n=0; F.shiftScopes().forEach(p=>{ const c=F.shiftCfg(p); n=Math.max(n,c.rot.length); c.fix.forEach(x=>{ if(!out.some(y=>F.norm(y)===F.norm(x.name))) out.push(x.name); }); }); return Array.from({length:n},(q,i)=>'Tura '+F.teamLetter(i)).concat(n?['Ture']:[], out); };
+F.ANY='Ture';   /* in ture, dar inca nu se stie in care (A, B...) */
 F.addDays = (iso,n) => { const p=iso.split('-').map(Number); return new Date(Date.UTC(p[0],p[1]-1,p[2]+n)).toISOString().slice(0,10); };
 F.monday = iso => { iso=iso||F.today(); const p=iso.split('-').map(Number), w=(new Date(Date.UTC(p[0],p[1]-1,p[2])).getUTCDay()+6)%7; return F.addDays(iso,-w); };
 F.weekNo = iso => { const m=F.monday(iso), y=+F.addDays(m,3).slice(0,4), j4=F.monday(y+'-01-04'); return Math.round((Date.parse(m)-Date.parse(j4))/604800000)+1; };
 F.hrsKey = s => (String(s||'').match(/\d{1,2}[:.]\d{2}/g)||[]).map(t=>{ const x=t.split(/[:.]/); return x[0].padStart(2,'0')+':'+x[1]; }).join('-');
 F.hrs = s => { const k=F.hrsKey(s); return k?k.replace('-','–'):String(s||'').trim(); };
-F.progMatch = p => { const n=F.norm(p).replace(/\s/g,''); if(!n) return null; const c=F.shiftCfg();
+F.progMatch = (p, proj) => { const n=F.norm(p).replace(/\s/g,''); if(!n) return null; const c=F.shiftCfg(proj);
   const m=n.match(/^(?:tura|ture|schimb|schimbul|grupa|echipa)?([a-z])$/); if(m){ const t=m[1].charCodeAt(0)-97; if(t<c.rot.length) return {team:t}; }
+  if(c.rot.length && /^(ture|tura|inture|schimburi|inschimburi|rotatie|\d+schimburi|\d+ture)$/.test(n)) return {any:true};
   let f=c.fix.find(x=>F.norm(x.name).replace(/\s/g,'')===n); if(f) return {fix:f};
   if(/^interm/.test(n)){ f=c.fix.find(x=>/^interm/.test(F.norm(x.name))); if(f) return {fix:f}; }
   const k=F.hrsKey(p); if(k.length===11 && !c.rot.some(x=>F.hrsKey(x.hours)===k)){ const fs=c.fix.filter(x=>F.hrsKey(x.hours)===k); if(fs.length===1) return {fix:fs[0]}; }
   return null; };
-F.progKind = p => { const m=F.progMatch(p); return !m?'':(m.fix?'F':F.teamLetter(m.team)); };
-F.progCanon = p => { const m=F.progMatch(p); return !m?String(p||'').trim():(m.fix?m.fix.name:'Tura '+F.teamLetter(m.team)); };
+F.progKind = (p, proj) => { const m=F.progMatch(p, proj); return !m?'':(m.any?'?':(m.fix?'F':F.teamLetter(m.team))); };
+F.progCanon = (p, proj) => { const m=F.progMatch(p, proj); return !m?String(p||'').trim():(m.any?F.ANY:(m.fix?m.fix.name:'Tura '+F.teamLetter(m.team))); };
 /* pozitia (0..N-1) in lista schimburilor in rotatie pe care lucreaza o tura in saptamana datei date */
-F.shiftPos = (team, day) => { const c=F.shiftCfg(), n=c.rot.length; if(!n) return -1; let pos=c.rot.findIndex(x=>x.team===team); if(pos<0) pos=team%n;
+F.shiftPos = (team, day, proj) => { const c=F.shiftCfg(proj), n=c.rot.length; if(!n) return -1; let pos=c.rot.findIndex(x=>x.team===team); if(pos<0) pos=team%n;
   const d=Math.round((Date.parse(F.monday(day||F.today()))-Date.parse(F.monday(c.ref)))/604800000); return (((pos+c.dir*d)%n)+n)%n; };
-F.shiftIdx = (kind, day) => F.shiftPos(String(kind).charCodeAt(0)-65, day)+1;
-F.progInfo = (p, day) => { const m=F.progMatch(p), c=F.shiftCfg();
-  if(m && m.fix) return {kind:'F', key:'F:'+m.fix.id, name:m.fix.name, hours:F.hrs(m.fix.hours)};
-  if(m){ const i=F.shiftPos(m.team, day), sh=c.rot[i], L=F.teamLetter(m.team); return {kind:L, key:L, name:'Tura '+L, shift:i+1, shiftName:sh.name, hours:F.hrs(sh.hours)}; }
-  const t=String(p||'').trim(), k=F.hrsKey(t); return {kind:'', key:F.norm(t), name:t, hours:'', fixed:k.length===11 && c.rot.some(x=>F.hrsKey(x.hours)===k)}; };
-F.progTxt = (p, day) => { const i=F.progInfo(p,day); return i.name+(i.hours?' '+i.hours:''); };
+F.shiftIdx = (kind, day, proj) => F.shiftPos(String(kind).charCodeAt(0)-65, day, proj)+1;
+F.fixKey = name => 'F:'+F.norm(name);   /* programele fixe se recunosc dupa nume, ca sa fie aceleasi in filtre indiferent de proiect */
+F.progInfo = (p, day, proj) => { const m=F.progMatch(p, proj), c=F.shiftCfg(proj);
+  if(m && m.fix) return {kind:'F', key:F.fixKey(m.fix.name), name:m.fix.name, hours:F.hrs(m.fix.hours)};
+  if(m && m.any) return {kind:'?', key:'T?', name:F.ANY, any:true, shift:0, shiftName:'tura nu este aleasă încă', hours:c.rot.map(x=>F.hrs(x.hours)).join(' / ')};
+  if(m){ const i=F.shiftPos(m.team, day, proj), sh=c.rot[i], L=F.teamLetter(m.team); return {kind:L, key:L, name:'Tura '+L, shift:i+1, shiftName:sh.name, hours:F.hrs(sh.hours)}; }
+  const t=String(p||'').trim(), k=F.hrsKey(t); /* ore de tura scrise fix: semnalate, in afara de cazul in care scrie „fix” langa ele (omul lucreaza mereu la orele acelea) */
+  return {kind:'', key:F.norm(t), name:t, hours:'', fixed:k.length===11 && c.rot.some(x=>F.hrsKey(x.hours)===k) && !/(^|[^a-z])fix/.test(F.norm(t))}; };
+F.progTxt = (p, day, proj) => { const i=F.progInfo(p,day,proj); return i.name+(i.hours?' '+i.hours:''); };
 F.vehPeople = v => { const out=[], add=(id,role)=>{ const e=id&&S.emps.find(x=>x.id===id); if(e) out.push({e,role}); }; add(v.driverEmpId,'șofer'); (v.passengers||[]).forEach(p=>add(p.empId,'pasager')); return out; };
 /* programul masinii: cel scris pe ruta sau, daca lipseste, cel al majoritatii oamenilor din masina (la egalitate, al soferului) */
 F.vehProg = (v, day) => { const ppl=F.vehPeople(v).filter(x=>x.e.program), own=String(v.program||'').trim(); let base=own;
-  if(!base){ const cnt={}; ppl.forEach(x=>{ x.k=F.progInfo(x.e.program).key; cnt[x.k]=(cnt[x.k]||0)+1; }); let best=null; ppl.forEach(x=>{ if(!best||cnt[x.k]>cnt[best.k]) best=x; }); base=best?best.e.program:''; }
-  const info=F.progInfo(base, day); info.auto=!own&&!!base; info.diff=base?ppl.filter(x=>F.progInfo(x.e.program).key!==info.key).map(x=>x.e.name+' – '+F.progCanon(x.e.program)):[]; return info; };
+  let bp=v.project;   /* proiectul dupa care se citesc orele: al rutei, daca programul e scris pe ea, altfel al omului dupa care s-a ales */
+  if(!base){ const cnt={}; ppl.forEach(x=>{ x.k=F.progInfo(x.e.program, day, x.e.project).key; cnt[x.k]=(cnt[x.k]||0)+1; }); let best=null; ppl.forEach(x=>{ if(!best||cnt[x.k]>cnt[best.k]) best=x; }); base=best?best.e.program:''; if(best) bp=best.e.project; }
+  const info=F.progInfo(base, day, bp); info.auto=!own&&!!base; info.diff=base?ppl.filter(x=>F.progInfo(x.e.program, day, x.e.project).key!==info.key).map(x=>x.e.name+' – '+F.progCanon(x.e.program, x.e.project)):[]; return info; };
 F.fmtMin = m => { m=Math.round(Number(m)||0); if(!m) return '—'; return m<60 ? m+' min' : Math.floor(m/60)+' h '+String(m%60).padStart(2,'0')+' min'; };
 F.weekdays = ym => { const p=ym.split('-').map(Number); let n=0; for(let dd=1;dd<=31;dd++){ const t=new Date(Date.UTC(p[0],p[1]-1,dd)); if(t.getUTCMonth()!==p[1]-1) break; const w=t.getUTCDay(); if(w>0&&w<6) n++; } return n; };
 F.monthDays = ym => { const m=(S.settings.monthDays||{})[ym]; return (m!=null&&m!=='')?Number(m):F.weekdays(ym); };
@@ -412,7 +423,7 @@ F.empCar = id => { const v=F.empVehicle(id); if(v) return {plate:F.vName(v), dri
   const c=S.cars.find(x=>x.driverEmpId===id); return c?{plate:c.plate, driver:c.driver, role:'șofer', v:null}:null; };
 F.driverLoc = car => { if(!car) return null; const e=car.driverEmpId && S.emps.find(x=>x.id===car.driverEmpId); const l=(e&&e.loc)||car.driverLoc; return (l&&l.lat!=null)?l:null; };
 F.occupied = v => (v.passengers||[]).length + ((S.settings.driverSeat && !F.noReg(v))?1:0);
-F.freeSeats = v => F.seatsOf(v) - F.occupied(v);
+F.freeSeats = v => { const n=F.seatsOf(v); return n>0 ? n - F.occupied(v) : 0; };   /* fara numar de locuri completat: nu se stie, deci nu se numara nici libere, nici depasite */
 // o cursa = tur-retur: traseul parcurs dus si intors
 F.trips = v => (v.roundTrips==null || v.roundTrips==='') ? 1 : (Number(v.roundTrips)||0);
 F.kmYear = v => (Number(v.routeKm)||0) * 2 * F.trips(v) * (Number(S.settings.workDays)||0);
