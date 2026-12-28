@@ -60,7 +60,7 @@ label{display:block;font-size:12px;color:var(--mute);margin-bottom:3px}
 .chips{display:flex;gap:6px;flex-wrap:wrap}
 .chip{border:1px solid #c5cedb;background:#fff;border-radius:999px;padding:4px 12px;cursor:pointer;font-size:13px}
 .chip.on{background:var(--navy);border-color:var(--navy);color:#fff}
-.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-bottom:14px}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:14px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px}
 .card .k{font-size:12px;color:var(--mute)}
 .card .v{font-size:24px;font-weight:650;margin-top:2px;font-variant-numeric:tabular-nums}
@@ -89,7 +89,13 @@ th.gh{text-align:center;border-left:2px solid var(--line);border-bottom:1px soli
 .rrow{display:grid;grid-template-columns:70px 1fr 220px;gap:8px;align-items:center;margin-bottom:6px} .rrow.c4{grid-template-columns:1.3fr 1fr 200px 34px} .rrow.c4p{grid-template-columns:150px 1fr 220px 34px} .rrow.c5{grid-template-columns:1.2fr 150px 150px 230px 34px}
 .small{font-size:12px;color:var(--mute)}
 .plist{margin:0;padding:0;list-style:none}
-.plist li,td.nw,span.nw{white-space:nowrap}
+.plist li,td.nw,span.nw,b.nw{white-space:nowrap}
+td.cw{min-width:140px;max-width:240px} td.cw .per{font-size:13px}
+td.cw2{min-width:92px;max-width:200px}
+td.n.wr{white-space:normal;min-width:118px} td.n.wr b,td.n.wr .badge{white-space:nowrap}
+#costT thead th{white-space:normal;line-height:1.25}
+#costT th,#costT td{padding-left:7px;padding-right:7px} #costT th:first-child,#costT td:first-child{padding-left:10px}
+#ctable th,#ctable td{padding-left:8px;padding-right:8px} #ctable th:first-child,#ctable td:first-child{padding-left:10px}
 .empty{padding:38px 16px;text-align:center;color:var(--mute)}
 /* login */
 .login{max-width:420px;margin:7vh auto;background:#fff;border:1px solid var(--line);border-radius:14px;padding:26px}
@@ -147,6 +153,36 @@ td.xrt{min-width:260px;max-width:420px;line-height:1.4}
 .toast.bad{background:var(--bad)}
 .check{display:flex;align-items:center;gap:7px;margin:4px 0}
 .check input{width:auto}
+/* 1.22.0 – tabele late: antet si prima coloana fixe; bara de derulare laterala ramane la vedere in josul ecranului */
+#view .scroll table{border-collapse:separate;border-spacing:0}
+#view .scroll thead{position:relative;z-index:6}
+#view .scroll thead.stuck th{box-shadow:0 3px 5px -2px rgba(0,38,100,.25)}
+#view .scroll tbody td:first-child,#view .scroll thead tr:first-child th:first-child{position:sticky;left:0;z-index:2;box-shadow:1px 0 0 var(--line)}
+#view .scroll tbody td:first-child{background:#fff}
+#view .scroll thead tr:first-child th:first-child{z-index:7}
+#view .scroll tbody tr.click:hover td:first-child{background:#f6f9ff}
+#view .scroll tr.grp td:first-child{background:#f4f7fc} #view .scroll tr.impq td:first-child{background:#fff9e6}
+#view .scroll td.empty{position:static;box-shadow:none}
+.hbar{position:fixed;z-index:900;height:17px;overflow-x:auto;overflow-y:hidden;display:none;background:rgba(255,255,255,.94);border-top:1px solid var(--line);border-radius:0 0 10px 10px}
+.hbar div{height:1px}
+td.jw{min-width:320px;line-height:1.45}
+/* panoul „De facut” */
+.todo{background:#fff;border:1px solid var(--line);border-left:5px solid var(--navy);border-radius:10px;padding:10px 14px;margin-bottom:14px;display:flex;align-items:flex-start;gap:14px}
+.todo.ok{border-left-color:var(--ok)}
+.todo h3{font-size:14px;margin:0;padding-top:10px;flex:none;white-space:nowrap}
+.todo.ok h3{padding-top:0;white-space:normal;font-weight:650}
+.todo.ok h3 .small{font-weight:400}
+@media(max-width:700px){.todo{display:block}.todo h3{padding:0 0 8px}}
+.todo .tl{display:flex;flex-wrap:wrap;gap:8px;flex:1;min-width:0}
+.todo .ti{display:flex;align-items:center;gap:8px;border:1px solid var(--line);border-radius:8px;padding:6px 10px;background:#fafbfd;cursor:pointer;font-size:14px;line-height:1.3;text-align:left}
+.todo .ti:hover{border-color:#8fa0b8;background:#f1f5fb}
+.todo .ti b{font-size:17px;font-variant-numeric:tabular-nums;min-width:20px;text-align:center}
+.todo .ti.bad b{color:var(--bad)} .todo .ti.warn b{color:var(--warn)}
+.todo .ti small{display:block;color:var(--mute);font-size:12px}
+.closed{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.prog{height:8px;border-radius:4px;background:#e6ecf5;overflow:hidden;margin:10px 0}
+.prog i{display:block;height:100%;background:var(--navy);width:0}
+@media(min-width:901px) and (max-height:880px){ .tabs{gap:9px} .tabs button{padding:9px 16px;font-size:17px} .menu{padding:16px 16px;gap:12px} .who{padding-top:10px;gap:6px} }
 @media(max-width:900px){
   .frame{height:auto}
   .shell{display:block}

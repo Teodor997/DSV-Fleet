@@ -2,10 +2,14 @@
 (function(){
 'use strict';
 const F = window.F = {};
-const S = F.state = { user:null, users:[], settings:null, vehicles:[], logs:[], cars:[], costs:[], emps:[], fuel:[], carsLoaded:false, peopleLoaded:false };
+const S = F.state = { user:null, users:[], settings:null, vehicles:[], logs:[], cars:[], costs:[], emps:[], fuel:[], closed:{}, carsLoaded:false, peopleLoaded:false, fuelLoaded:false };
 F.onData = function(){};
 F.onKick = function(){};
 F.LOG_DAYS = 120; // cate zile de citiri km se incarca la deschidere (tine consumul de citiri Firestore sub control)
+F.FUEL_MONTHS = 4; // cate luni de fisiere de alimentari se incarca la deschidere: luna curenta si trei in urma (atat cer verificarile de km din Flota); cele mai vechi se incarca la cerere
+/* acelasi continut = acelasi text, indiferent de ordinea campurilor (folosit la restaurare, ca sa nu rescrie ce e deja la fel) */
+F.stable = o => JSON.stringify(o===undefined?null:o,(k,v)=>(v && typeof v==='object' && !Array.isArray(v))?Object.keys(v).sort().reduce((a,x)=>{ a[x]=v[x]; return a; },{}):v);
+F.monthAdd = (ym,k) => { const p=ym.split('-').map(Number); return new Date(Date.UTC(p[0],p[1]-1+k,1)).toISOString().slice(0,7); };
 
 /* ---------- utilitare ---------- */
 F.esc = s => String(s==null?'':s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -266,16 +270,28 @@ F.replacedNow = c => (c && !F.isRent(c)) ? (F.replacers(c).find(r=>F.rentState(r
 F.rentFor = r => (F.isRent(r) && r.replaces) ? (S.cars.find(c=>c.id===r.replaces && !F.isRent(c))||null) : null;
 /* rutele pe care merge masina: ale ei si, daca e o inchiriata care inlocuieste o masina, ale aceleia. now=true: doar cat inchirierea e in curs */
 F.carRoutes = (c,now) => { const own=F.carVehicles(c), t=(!now || F.rentState(c)==='activ') ? F.rentFor(c) : null; return t ? own.concat(F.carVehicles(t).filter(v=>own.indexOf(v)<0)) : own; };
-/* partea din luna in care masina a mers: inchiriata = zilele de inchiriere; masina inlocuita = luna fara zilele cat a fost inlocuita */
-F.carShare = (c,ym) => F.isRent(c) ? F.rentShare(c,ym) : Math.max(0, 1-F.replacers(c).reduce((t,r)=>t+F.rentShare(r,ym),0));
+/* partea din luna ym (0..1) care cade intre doua date; o data lipsa inseamna fara capat in partea aceea */
+F.spanShare = (a,b,ym) => { const p=ym.split('-').map(Number), n=new Date(Date.UTC(p[0],p[1],0)).getUTCDate(), m0=ym+'-01', m1=ym+'-'+String(n).padStart(2,'0'), st=(a && a>m0)?a:m0, en=(b && b<m1)?b:m1;
+  return st>en ? 0 : (Math.round((Date.parse(en)-Date.parse(st))/86400000)+1)/n; };
+/* ---------- masina scoasa din flota: car.out = ultima ei zi in flota (ramane in registru, pentru istoric) ---------- */
+F.isOut = (c,day) => !!(c && c.out && c.out<(day||F.today()));
+F.outShare = (c,ym) => (c && c.out) ? F.spanShare('', c.out, ym) : 1;
+/* masina poate fi pusa pe rute: nu e o inchiriata predata si nu e scoasa din flota */
+F.carActive = c => !!c && F.rentState(c)!=='predat' && !F.isOut(c);
+/* partea din luna in care masina a mers: inchiriata = zilele de inchiriere; masina din flota = zilele pana la iesirea din flota, fara cele cat a fost inlocuita */
+F.carShare = (c,ym) => F.isRent(c) ? F.rentShare(c,ym) : Math.max(0, F.outShare(c,ym)-F.replacers(c).reduce((t,r)=>t+F.rentShare(r,ym),0));
 F.kmDayOf = vs => vs.reduce((t,v)=>t+(Number(v.routeKm)||0)*2*F.trips(v),0);
 /* km estimati pe luna, la ritm de luna intreaga (pentru comparatia cu km de bord) */
 F.carKmMonth = (car,ym) => { let d=F.kmDayOf(F.carRoutes(car)); if(!d && F.isRent(car)) d=Number(car.rentKmDay)||0; return d*F.monthDays(ym); };
 /* km estimati pentru costul lunii: doar partea de luna in care masina a mers */
 F.carKmCost = (car,ym) => F.carKmMonth(car,ym)*F.carShare(car,ym);
 F.fuelEst = (car,ym) => F.carKmCost(car,ym)*F.carCons(car)/100*(Number(S.settings.fuelPrice)||0);
-/* rata lunii: la o inchiriata, chiria doar pentru zilele de inchiriere din luna */
-F.carRate = (car,ym) => { const k=F.costOf(car.id)||{}; return (Number(k.costMonth)||0)*(F.isRent(car)?F.rentShare(car,ym):1); };
+/* cat din rata lunara intra in luna ym: inchiriata = zilele de inchiriere; masina din flota = zilele din perioada contractului (si pana la iesirea din flota).
+   Fara date de contract, rata intra intreaga. */
+F.rateShare = (car,ym) => { if(F.isRent(car)) return F.rentShare(car,ym); const k=F.costOf(car.id)||{}, b=(car.out && (!k.to || car.out<k.to))?car.out:(k.to||''); return F.spanShare(k.from||'', b, ym); };
+F.carRate = (car,ym) => { const k=F.costOf(car.id)||{}; return (Number(k.costMonth)||0)*F.rateShare(car,ym); };
+/* luna inchisa in Costuri: estimarea pastrata asa cum era la inchidere (doar administratorii o au in memorie) */
+F.closedOf = ym => (S.closed||{})[ym] || null;
 /* km facuti de o inchiriata, din citirile de bord dintre preluare si predare */
 F.rentKmUsed = c => { if(!F.isRent(c) || !c.rentFrom) return null; const a=F.odoAll(c).filter(x=>!x.ign && x.date>=c.rentFrom && (!c.rentTo || x.date<=c.rentTo)); return a.length>1 ? a[a.length-1].odo-a[0].odo : null; };
 /* citirile si alimentarile scrise in „Km si alimentari”: cele noi tin minte masina (carId); cele vechi merg dupa ruta */
@@ -297,7 +313,7 @@ F.fuelFills = (car, ym) => { const f=S.fuel.find(x=>x.carId===car.id && x.month=
 /* ---------- citiri de kilometraj ("km la zi") ----------
    Trei surse, puse pe aceeasi axa a timpului: citirile introduse pe masina (car.odoLog), alimentarile din fisierul lunar si cele din "Km si alimentari". */
 /* o masina salvata din formular sau din import nu are voie sa piarda citirile de km deja introduse */
-F.KEEP = ['odoLog','rent','rentFrom','rentTo','rentFirm','replaces','rentKmDay'];
+F.KEEP = ['odoLog','rent','rentFrom','rentTo','rentFirm','replaces','rentKmDay','out','outNote'];
 F.keepOdo = car => { if(car){ const ex=S.cars.find(c=>c.id===car.id); if(ex) F.KEEP.forEach(f=>{ if(car[f]===undefined && ex[f]!==undefined) car[f]=ex[f]; }); } return car; };
 F.odoSort = a => a.sort((x,y)=>x.date<y.date?-1:x.date>y.date?1:x.odo-y.odo);
 F.odoManual = car => (car.odoLog||[]).filter(x=>x && x.date && Number(x.odo)>0).map(x=>({date:x.date, time:x.time||'', odo:Number(x.odo), src:'citire', by:x.by||'', note:x.note||''}));
@@ -322,7 +338,7 @@ F.odoMarks = car => { const man=F.odoSort(F.odoManual(car).map(x=>({date:x.date,
   S.fuel.forEach(f=>{ if(f.carId===car.id) months[f.month]=1; }); S.logs.forEach(l=>{ if(mine(l)) months[String(l.date).slice(0,7)]=1; });
   const all=[], extra=[]; Object.keys(months).sort().forEach(ym=>{ F.fuelFills(car,ym).forEach(x=>all.push(Object.assign({key:F.fillKey(ym,x)}, x)));
     if(S.fuel.some(f=>f.carId===car.id && f.month===ym)) S.logs.forEach(l=>{ if(mine(l) && String(l.date).slice(0,7)===ym && Number(l.odo)>0) extra.push({date:String(l.date).slice(0,10), odo:Number(l.odo), key:'L'+l.id}); }); });
-  const sig=JSON.stringify([man, all.map(x=>[x.key,x.date,x.odo,x.liters]), extra]), c=F._om[car.id]; if(c && c.sig===sig) return c.res;
+  const sig=JSON.stringify([man, all.map(x=>[x.key,x.date,x.odo,x.liters]), extra, (F.DB && F.DB.gen)||0]), c=F._om[car.id]; if(c && c.sig===sig) return c.res;
   const res={bad:new Set(), conflict:false}; F._om[car.id]={sig, res};
   for(let i=1;i<man.length;i++) if(man[i].odo<man[i-1].odo) res.conflict=true;
   if(res.conflict) return res;                                   /* citirile de mana se contrazic intre ele: nu mai ghicim nimic */
@@ -330,7 +346,9 @@ F.odoMarks = car => { const man=F.odoSort(F.odoManual(car).map(x=>({date:x.date,
   const pre=[]; let acc=0; all.forEach((x,i)=>{ acc+=x.liters||0; pre[i]=acc; x.i=i; });
   const nodes=all.filter(x=>x.odo>0); nodes.forEach(x=>{ if(!inMan(x)){ res.bad.add(x.key); x.out=true; } });
   const nd=nodes.filter(x=>!x.out), day=d=>Date.parse(d+'T00:00:00Z')/86400000;
-  const okStep=(a,b)=>{ const d=b.odo-a.odo; if(d<0) return false; if(d>F.KM_DAY_MAX*(day(b.date)-day(a.date)+1)) return false;
+  /* lunile vechi se incarca la cerere, deci intre doua citiri pot fi luni care nu sunt in memorie: litrii lor lipsesc si consumul nu poate fi judecat peste gol */
+  const sp={}, full=(a,b)=>{ if(!(F.DB && F.DB.span)) return true; const k=a.date+'|'+b.date; return sp[k]!==undefined?sp[k]:(sp[k]=!!F.DB.span(a.date,b.date)); };
+  const okStep=(a,b)=>{ const d=b.odo-a.odo; if(d<0) return false; if(d>F.KM_DAY_MAX*(day(b.date)-day(a.date)+1)) return false; if(!full(a,b)) return true;
     const lit=pre[b.i]-pre[a.i]; return !(d>0 && b.liters>0 && lit>0 && F.odoBad(lit/d*100)); };
   /* la acelasi numar de citiri pastrate castiga sirul care acopera mai multe zile, apoi cel cu mai putini km */
   const best=nd.map(x=>({len:1, d0:day(x.date), start:x.odo, prev:-1}));
@@ -431,7 +449,7 @@ const Local = {
   push(){ S.settings=Object.assign(F.defSettings(), this.d.settings); S.users=this.d.users.map(pub);
     const me=S.users.find(u=>S.user && u.id===S.user.id); if(me) S.user=me;
     const vis=F.visibleProjects(); S.vehicles=this.d.vehicles.filter(v=>vis.includes(v.project)); S.logs=this.d.logs.filter(l=>vis.includes(l.project));
-    S.cars=(this.d.cars||[]).slice(); S.costs=F.isAdmin()?(this.d.costs||[]).slice():[]; S.fuel=F.isAdmin()?(this.d.fuel||[]).slice():[]; S.emps=(this.d.emps||[]).filter(e=>vis.includes(e.project)); S.carsLoaded=true; S.peopleLoaded=true; F.onData(); },
+    S.cars=(this.d.cars||[]).slice(); S.costs=F.isAdmin()?(this.d.costs||[]).slice():[]; S.fuel=F.isAdmin()?(this.d.fuel||[]).slice():[]; S.closed=F.isAdmin()?Object.assign({}, this.d.closed||{}):{}; S.emps=(this.d.emps||[]).filter(e=>vis.includes(e.project)); S.carsLoaded=true; S.peopleLoaded=true; S.fuelLoaded=true; F.onData(); },
   async saveCarOdo(id,odoLog){ const c=(this.d.cars||[]).find(x=>x.id===id); if(c){ c.odoLog=odoLog; this.save(); this.push(); } },
   async saveCar(car,cost){ F.keepOdo(car); const up=(arr,x)=>{ const i=arr.findIndex(y=>y.id===x.id); if(i>=0) arr[i]=x; else arr.push(x); };
     this.d.cars=this.d.cars||[]; this.d.costs=this.d.costs||[]; up(this.d.cars,car); if(cost) up(this.d.costs,Object.assign({id:car.id},cost)); this.save(); this.push(); },
@@ -450,8 +468,41 @@ const Local = {
   async deleteVehicle(v){ this.d.vehicles=this.d.vehicles.filter(x=>x.id!==v.id); this.save(); this.push(); },
   async saveLog(l){ const i=this.d.logs.findIndex(x=>x.id===l.id); if(i>=0) this.d.logs[i]=l; else this.d.logs.push(l); this.save(); this.push(); },
   async deleteLog(l){ this.d.logs=this.d.logs.filter(x=>x.id!==l.id); this.save(); this.push(); },
-  async saveUser(u,pin){ let x=this.d.users.find(y=>y.id===u.id); if(!x){ x={id:u.id}; this.d.users.push(x); } Object.assign(x, pub(u)); if(pin) x.pinHash=F.pinHash(u.id,pin); this.save(); this.push(); }
+  async saveUser(u,pin){ let x=this.d.users.find(y=>y.id===u.id); if(!x){ x={id:u.id}; this.d.users.push(x); } Object.assign(x, pub(u)); if(pin) x.pinHash=F.pinHash(u.id,pin); this.save(); this.push(); },
+  /* luni vechi: in demo totul este deja in memorie */
+  hasMonth(){ return true; },
+  span(){ return true; },
+  async loadMonths(){ return 0; },
+  async saveClose(ym,doc){ this.d.closed=this.d.closed||{}; this.d.closed[ym]=Object.assign({}, doc, {month:ym}); this.save(); this.push(); },
+  async deleteClose(ym){ if(this.d.closed) delete this.d.closed[ym]; this.save(); this.push(); },
+  /* jurnal de modificari */
+  async addChange(r){ this.d.changes=this.d.changes||[]; this.d.changes.push(Object.assign({id:F.uid()}, r)); if(this.d.changes.length>3000) this.d.changes=this.d.changes.slice(-3000); this.save(); },
+  async listChanges(since){ const vis=F.visibleProjects(); return (this.d.changes||[]).filter(r=>r.at>=since && (F.isAdmin() || vis.includes(r.project))).map(r=>Object.assign({}, r)).sort((a,b)=>b.at-a.at); },
+  /* numarul auto corectat: masina primeste alt id, iar contractul, alimentarile, rutele si citirile o urmeaza */
+  async renameCar(oldId, car, cost){ const d=this.d, nid=car.id; d.cars=(d.cars||[]).filter(c=>c.id!==oldId && c.id!==nid); d.cars.push(car); d.cars.forEach(c=>{ if(c.replaces===oldId) c.replaces=nid; });
+    const oc=(d.costs||[]).find(c=>c.id===oldId), cc=cost||oc; d.costs=(d.costs||[]).filter(c=>c.id!==oldId && c.id!==nid); if(cc) d.costs.push(Object.assign({}, cc, {id:nid}));
+    (d.fuel||[]).forEach(f=>{ if(f.carId===oldId){ f.carId=nid; f.id=nid+'_'+f.month; } }); d.vehicles.forEach(v=>{ if(!F.noReg(v) && F.plateId(v.plate)===oldId) v.plate=car.plate; }); d.logs.forEach(l=>{ if(l.carId===oldId) l.carId=nid; });
+    Object.keys(d.closed||{}).forEach(ym=>{ const cs=d.closed[ym].cars||{}; if(cs[oldId]){ cs[nid]=Object.assign({}, cs[oldId], {plate:car.plate}); delete cs[oldId]; } }); this.save(); this.push(); },
+  /* copie de siguranta: aceeasi forma ca in Firebase (lunile inchise stau langa alimentari, jurnalul langa citirile de km) */
+  async exportAll(){ const d=JSON.parse(JSON.stringify(this.d)), projects={};
+    const pr=p=>(projects[p]=projects[p]||{vehicles:[], logs:[], employees:[]}); (d.settings.projects||[]).forEach(pr);
+    d.vehicles.forEach(v=>pr(v.project).vehicles.push(v)); d.logs.forEach(l=>pr(l.project).logs.push(l)); (d.emps||[]).forEach(e=>pr(e.project).employees.push(e));
+    (d.changes||[]).forEach(r=>{ if(r.project) pr(r.project).logs.push(Object.assign({}, r, {chg:r.at})); });
+    const fuel=(d.fuel||[]).concat(Object.keys(d.closed||{}).map(ym=>Object.assign({}, d.closed[ym], {id:'_close_'+ym, carId:'_close', month:ym, close:true})));
+    return {settings:d.settings, users:d.users.map(pub), cars:d.cars||[], costs:d.costs||[], fuel, projects}; },
+  async importAll(b, onStep){ const d=this.d, all=k=>[].concat.apply([], Object.keys(b.projects||{}).map(p=>((b.projects[p]||{})[k]||[]).map(x=>Object.assign({}, x, {project:p}))));
+    const lg=all('logs'), closed={}; (b.fuel||[]).filter(f=>f.close).forEach(f=>{ const x=Object.assign({}, f); delete x.id; closed[f.month]=x; });
+    const next={cars:(b.cars||[]).slice(), costs:(b.costs||[]).slice(), fuel:(b.fuel||[]).filter(f=>!f.close), vehicles:all('vehicles'), emps:all('employees'), logs:lg.filter(l=>l.chg==null)};
+    let set=0, del=0, same=0; const cmp=(o,n)=>{ const m={}; (o||[]).forEach(x=>{ m[x.id]=F.stable(x); }); const seen={}; (n||[]).forEach(x=>{ seen[x.id]=1; if(m[x.id]===undefined || m[x.id]!==F.stable(x)) set++; else same++; }); Object.keys(m).forEach(id=>{ if(!seen[id]) del++; }); };
+    Object.keys(next).forEach(k=>cmp(d[k],next[k])); cmp(Object.keys(d.closed||{}).map(ym=>Object.assign({id:ym}, d.closed[ym])), Object.keys(closed).map(ym=>Object.assign({id:ym}, closed[ym])));
+    /* jurnalul nu se sterge la restaurare: randurile din fisier + cele scrise dupa copie */
+    const fj=lg.filter(l=>l.chg!=null).map(l=>Object.assign({}, l, {at:l.chg})), have={}; fj.forEach(r=>{ have[r.id]=1; }); const stay=(b.settings && b.settings.projects)||[], keepJ=(d.changes||[]).filter(r=>!have[r.id]).map(r=>stay.indexOf(r.project)>=0?r:Object.assign({}, r, {project:stay[0]||''})).filter(r=>r.project); set+=fj.length-(d.changes||[]).filter(r=>have[r.id]).length;
+    const st=Object.assign({}, b.settings), bk=F.bkBest(d.settings, b); if(bk) st.bk=bk; else delete st.bk; if(F.stable(st)!==F.stable(d.settings)) set++;
+    Object.assign(d, next, {settings:st, closed, changes:fj.concat(keepJ).sort((x,y)=>x.at-y.at)});
+    if(onStep) onStep(1,1); this.save(); this.push(); return {set, del, same}; }
 };
+/* data ultimei copii de siguranta este despre ce a facut utilizatorul, nu despre date: dupa restaurare ramane cea mai noua dintre cea de acum si data fisierului */
+F.bkBest = (cur, b) => { const t=b && b.at?Date.parse(b.at):NaN, list=[(cur||{}).bk, isNaN(t)?null:{at:t, by:b.by||''}].filter(x=>x && x.at); return list.sort((x,y)=>y.at-x.at)[0]||null; };
 function seedDemo(){
   const loc=(name,county)=>{ const l=(window.LOCALITATI||[]).find(x=>x[0]===name && x[1]===county); return l?{name:l[0],county:l[1],lat:l[2],lng:l[3]}:null; };
   const dep={name:'DBS',county:'',lat:44.4584,lng:25.9733,depot:true}, emps=[], cars=[];
@@ -494,7 +545,7 @@ function seedDemo(){
 
 /* ---------- strat de date: FIREBASE ---------- */
 const Fb = {
-  un:[], pun:[], pkey:null, pv:{}, pl:{},
+  un:[], pun:[], pkey:null, pv:{}, pl:{}, xf:{}, xl:{}, xc:{}, lm:{}, sf:[], sc:{}, fuelFrom:'', logCut:'', gen:0,
   async start(){
     firebase.initializeApp(window.FLOTA_CONFIG.firebase);
     this.auth=firebase.auth(); this.fs=firebase.firestore(); this.fs.settings({ignoreUndefinedProperties:true});
@@ -521,7 +572,7 @@ const Fb = {
     const u=(await this.listUsers()).find(x=>x.id===s.data().userId); return u && u.active ? u : null;
   },
   async logout(){ this.stop(); try{ await this.fs.doc('sessions/'+this.me()).delete(); }catch(e){} },
-  stop(){ this.un.concat(this.pun).forEach(f=>f()); if(this.cun) this.cun(); this.cun=null; this.ckey=null; this.un=[]; this.pun=[]; this.pkey=null; this.pv={}; this.pl={}; this.pe={}; S.cars=[]; S.costs=[]; S.emps=[]; S.fuel=[]; S.carsLoaded=false; S.peopleLoaded=false; },
+  stop(){ this.un.concat(this.pun).forEach(f=>f()); if(this.cun) this.cun(); this.cun=null; this.ckey=null; this.un=[]; this.pun=[]; this.pkey=null; this.pv={}; this.pl={}; this.pe={}; this.xf={}; this.xl={}; this.xc={}; this.lm={}; this.gen++; this.sf=[]; this.sc={}; S.cars=[]; S.costs=[]; S.emps=[]; S.fuel=[]; S.closed={}; S.carsLoaded=false; S.peopleLoaded=false; },
   watch(){
     this.stop();
     const err=e=>{ console.error(e); F.onError && F.onError(e); };
@@ -535,19 +586,33 @@ const Fb = {
   },
   // datele de contract se citesc doar de administratori
   subCosts(){
-    const key=F.isAdmin()?'a':''; if(key===this.ckey) return; this.ckey=key; if(this.cun){ this.cun(); this.cun=null; } S.costs=[]; S.fuel=[];
+    const key=F.isAdmin()?'a':''; if(key===this.ckey) return; this.ckey=key; if(this.cun){ this.cun(); this.cun=null; } S.costs=[]; S.fuel=[]; S.closed={}; S.fuelLoaded=false; this.sf=[]; this.sc={}; this.xf={}; this.xc={};
+    const from=this.fuelFrom=F.monthAdd(F.today().slice(0,7), 1-F.FUEL_MONTHS);
     if(!key) return; const err=e=>{ console.error(e); F.onError && F.onError(e); };
-    const t=new Date(); t.setDate(1); t.setMonth(t.getMonth()-13); const from=F.iso(t).slice(0,7);
     const u1=this.fs.collection('carCosts').onSnapshot(q=>{ S.costs=q.docs.map(d=>Object.assign({}, d.data(), {id:d.id})); F.onData(); }, err);
-    const u2=this.fs.collection('carFuel').where('month','>=',from).onSnapshot(q=>{ S.fuel=q.docs.map(d=>Object.assign({}, d.data(), {id:d.id})); F.onData(); }, err);
+    const u2=this.fs.collection('carFuel').where('month','>=',from).onSnapshot(q=>{ const all=q.docs.map(d=>Object.assign({}, d.data(), {id:d.id})); this.sf=all.filter(x=>!x.close); this.sc={}; all.filter(x=>x.close).forEach(x=>{ this.sc[x.month]=x; }); S.fuelLoaded=true; this.mixFuel(); F.onData(); }, err);
     this.cun=()=>{ u1(); u2(); };
   },
+  /* ce vine prin ascultare (lunile recente) + ce a fost incarcat la cerere (luni vechi) */
+  mixFuel(){ const ids={}; this.sf.forEach(x=>{ ids[x.id]=1; }); S.fuel=this.sf.concat(Object.keys(this.xf).filter(id=>!ids[id]).map(id=>this.xf[id])); S.closed=Object.assign({}, this.xc, this.sc); },
+  mixLogs(){ const vis=F.visibleProjects(), live=[].concat.apply([],Object.values(this.pl)), ids={}; live.forEach(x=>{ ids[x.id]=1; }); S.logs=live.concat(Object.keys(this.xl).filter(id=>!ids[id] && vis.includes(this.xl[id].project)).map(id=>this.xl[id])); },
+  /* luna este in memorie? (in fereastra incarcata la deschidere sau adusa la cerere) */
+  hasMonth(ym){ return !!this.lm[ym] || ((!F.isAdmin() || ym>=this.fuelFrom) && ym+'-01'>=this.logCut); },
+  /* tot ce s-a alimentat intre doua date este in memorie? De la „liveFrom” incoace ascultarile aduc tot; mai vechi, doar lunile aduse la cerere */
+  span(d1,d2){ const f0=this.fuelFrom+'-01', liveFrom=(F.isAdmin() && f0>this.logCut)?f0:this.logCut; if(d1>=liveFrom) return true;
+    for(let m=d1.slice(0,7), e=d2.slice(0,7), g=0; m<=e && g<600; m=F.monthAdd(m,1), g++){ if(!this.lm[m] && m+'-01'<liveFrom) return false; } return true; },
+  async loadMonths(yms){ let n=0; const vis=F.visibleProjects();
+    for(const ym of yms){ if(this.hasMonth(ym)) continue;
+      if(F.isAdmin() && ym<this.fuelFrom){ const q=await this.fs.collection('carFuel').where('month','==',ym).get(); q.docs.forEach(d=>{ const x=Object.assign({}, d.data(), {id:d.id}); if(x.close) this.xc[ym]=x; else this.xf[x.id]=x; }); n+=Math.max(1,q.docs.length); }
+      if(ym+'-01'<this.logCut) for(const p of vis){ const q=await this.fs.collection('projects/'+p+'/logs').where('date','>=',ym+'-01').where('date','<=',ym+'-31~').get(); q.docs.forEach(d=>{ this.xl[d.id]=Object.assign({}, d.data(), {id:d.id, project:p}); }); n+=Math.max(1,q.docs.length); }
+      this.lm[ym]=1; this.gen++; }
+    if(n){ this.mixFuel(); this.mixLogs(); F.onData(); } return n; },
   sub(){
     const vis=F.visibleProjects(), key=vis.join('|'); if(key===this.pkey) return;
     this.pkey=key; this.pun.forEach(f=>f()); this.pun=[]; this.pv={}; this.pl={}; this.pe={};
     const err=e=>{ console.error(e); F.onError && F.onError(e); };
-    const c=new Date(); c.setDate(c.getDate()-F.LOG_DAYS); const cutoff=F.iso(c);
-    const merge=()=>{ S.vehicles=[].concat.apply([],Object.values(this.pv)); S.logs=[].concat.apply([],Object.values(this.pl)); S.emps=[].concat.apply([],Object.values(this.pe)); S.peopleLoaded=vis.every(p=>this.pv[p] && this.pe[p]); F.onData(); };
+    const c=new Date(); c.setDate(c.getDate()-F.LOG_DAYS); const cutoff=this.logCut=F.iso(c);
+    const merge=()=>{ S.vehicles=[].concat.apply([],Object.values(this.pv)); this.mixLogs(); S.emps=[].concat.apply([],Object.values(this.pe)); S.peopleLoaded=vis.every(p=>this.pv[p] && this.pe[p]); F.onData(); };
     vis.forEach(p=>{
       this.pun.push(this.fs.collection('projects/'+p+'/vehicles').onSnapshot(q=>{ this.pv[p]=q.docs.map(d=>Object.assign({}, d.data(), {id:d.id, project:p})); merge(); }, err));
       this.pun.push(this.fs.collection('projects/'+p+'/logs').where('date','>=',cutoff).onSnapshot(q=>{ this.pl[p]=q.docs.map(d=>Object.assign({}, d.data(), {id:d.id, project:p})); merge(); }, err));
@@ -563,8 +628,9 @@ const Fb = {
     else await ref.set(data);
   },
   async deleteVehicle(v){ await this.fs.doc('projects/'+v.project+'/vehicles/'+v.id).delete(); },
-  async saveLog(l){ const data=Object.assign({}, l); delete data.id; await this.fs.doc('projects/'+l.project+'/logs/'+l.id).set(data); },
-  async deleteLog(l){ await this.fs.doc('projects/'+l.project+'/logs/'+l.id).delete(); },
+  /* o citire sau o alimentare mai veche decat fereastra ascultata nu mai vine singura inapoi: o tinem in memorie, ca sa apara pe ecran */
+  async saveLog(l){ const data=Object.assign({}, l); delete data.id; await this.fs.doc('projects/'+l.project+'/logs/'+l.id).set(data); if(String(l.date).slice(0,10)<this.logCut){ this.xl[l.id]=Object.assign({}, l); this.mixLogs(); F.onData(); } },
+  async deleteLog(l){ await this.fs.doc('projects/'+l.project+'/logs/'+l.id).delete(); if(this.xl[l.id]){ delete this.xl[l.id]; this.mixLogs(); F.onData(); } },
   async saveCarOdo(id,odoLog){ const c=S.cars.find(x=>x.id===id); if(!c) return; const data=Object.assign({}, c, {odoLog}); delete data.id; await this.fs.doc('cars/'+id).set(data); },
   async saveCar(car,cost){ F.keepOdo(car);
     const data=Object.assign({}, car); delete data.id; const b=this.fs.batch();
@@ -573,6 +639,18 @@ const Fb = {
   async saveCost(id,o){ const d=Object.assign({}, o); delete d.id; await this.fs.doc('carCosts/'+id).set(d); },
   async deleteCost(id){ await this.fs.doc('carCosts/'+id).delete(); },
   async deleteCar(id){ const b=this.fs.batch(); b.delete(this.fs.doc('cars/'+id)); b.delete(this.fs.doc('carCosts/'+id)); await b.commit(); },
+  async bulkDel(paths){ for(let i=0;i<paths.length;i+=200){ const part=paths.slice(i,i+200);
+      try{ const b=this.fs.batch(); part.forEach(x=>b.delete(this.fs.doc(x))); await b.commit(); }catch(e){ for(const x of part) await this.fs.doc(x).delete(); } } },
+  /* numarul auto corectat (doar administratorul): masina primeste alt id; contractul, alimentarile din toate lunile, lunile inchise, rutele si citirile o urmeaza */
+  async renameCar(oldId, car, cost){ const nid=car.id, ops=[], del=[], d=Object.assign({}, car); delete d.id; ops.push(['cars/'+nid, d]);
+    const oc=S.costs.find(c=>c.id===oldId), cc=cost||oc; if(cc){ const x=Object.assign({}, cc); delete x.id; ops.push(['carCosts/'+nid, x]); } if(oc) del.push('carCosts/'+oldId);
+    (await this.fs.collection('carFuel').where('carId','==',oldId).get()).docs.forEach(s=>{ const x=s.data(); x.carId=nid; ops.push(['carFuel/'+nid+'_'+x.month, x]); del.push('carFuel/'+s.id); });
+    (await this.fs.collection('carFuel').where('carId','==','_close').get()).docs.forEach(s=>{ const x=s.data(); if(x.cars && x.cars[oldId]){ x.cars[nid]=Object.assign({}, x.cars[oldId], {plate:car.plate}); delete x.cars[oldId]; ops.push(['carFuel/'+s.id, x]); } });
+    S.cars.filter(c=>c.replaces===oldId && c.id!==oldId).forEach(c=>{ const x=Object.assign({}, c, {replaces:nid}); delete x.id; ops.push(['cars/'+c.id, x]); });
+    S.vehicles.filter(v=>!F.noReg(v) && F.plateId(v.plate)===oldId).forEach(v=>{ const x=Object.assign({}, v, {plate:car.plate}); delete x.id; ops.push(['projects/'+v.project+'/vehicles/'+v.id, x]); });
+    for(const p of (S.settings.projects||[])){ (await this.fs.collection('projects/'+p+'/logs').where('carId','==',oldId).get()).docs.forEach(s=>{ const x=s.data(); x.carId=nid; ops.push(['projects/'+p+'/logs/'+s.id, x]); }); }
+    await this.bulk(ops); del.push('cars/'+oldId); await this.bulkDel(del);
+    Object.keys(this.xf).forEach(id=>{ if(this.xf[id].carId===oldId) delete this.xf[id]; }); Object.keys(this.xl).forEach(id=>{ if(this.xl[id].carId===oldId) this.xl[id].carId=nid; }); this.lm={}; this.gen++; this.xc={}; this.mixFuel(); this.mixLogs(); },
   async saveEmp(e, oldProject){
     const data=Object.assign({}, e); delete data.id; const ref=this.fs.doc('projects/'+e.project+'/employees/'+e.id);
     if(oldProject && oldProject!==e.project){ const b=this.fs.batch(); b.delete(this.fs.doc('projects/'+oldProject+'/employees/'+e.id)); b.set(ref,data); await b.commit(); }
@@ -585,8 +663,40 @@ const Fb = {
       try{ const b=this.fs.batch(); part.forEach(o=>b.set(this.fs.doc(o[0]),o[1])); await b.commit(); }
       catch(e){ for(const o of part) await this.fs.doc(o[0]).set(o[1]); } }
   },
-  async saveFuel(docs){ await this.bulk(docs.map(x=>{ const o=Object.assign({}, x); delete o.id; return ['carFuel/'+x.id, o]; })); },
-  async deleteFuel(id){ await this.fs.doc('carFuel/'+id).delete(); },
+  async saveFuel(docs){ await this.bulk(docs.map(x=>{ const o=Object.assign({}, x); delete o.id; return ['carFuel/'+x.id, o]; })); let old=0; docs.forEach(x=>{ if(x.month<this.fuelFrom){ this.xf[x.id]=Object.assign({}, x); old++; } }); if(old){ this.mixFuel(); F.onData(); } },
+  async deleteFuel(id){ await this.fs.doc('carFuel/'+id).delete(); if(this.xf[id]){ delete this.xf[id]; this.mixFuel(); F.onData(); } },
+  /* luna inchisa in Costuri: un singur document pe luna, langa alimentari (colectie doar pentru administratori) */
+  async saveClose(ym,doc){ const o=Object.assign({}, doc, {carId:'_close', month:ym, close:true}); delete o.id; await this.fs.doc('carFuel/_close_'+ym).set(o); if(ym<this.fuelFrom){ this.xc[ym]=Object.assign({id:'_close_'+ym}, o); this.mixFuel(); F.onData(); } },
+  async deleteClose(ym){ await this.fs.doc('carFuel/_close_'+ym).delete(); if(this.xc[ym]){ delete this.xc[ym]; this.mixFuel(); F.onData(); } },
+  /* jurnal de modificari: stau langa citirile de km ale proiectului, fara campul „date”, deci nu se incarca la deschidere; se citesc doar cand deschizi Jurnalul */
+  async addChange(r){ if(!r.project) return; const o={chg:r.at, by:r.by||'', kind:r.kind||'', op:r.op||'', ref:r.ref||'', label:r.label||'', what:r.what||'', pj:r.pj||''}; await this.fs.collection('projects/'+r.project+'/logs').doc().set(o); },
+  async listChanges(since){ const out=[]; for(const p of F.visibleProjects()){ (await this.fs.collection('projects/'+p+'/logs').where('chg','>=',since).get()).docs.forEach(d=>{ const x=d.data(); out.push(Object.assign({}, x, {id:d.id, project:p, at:x.chg})); }); } return out.sort((a,b)=>b.at-a.at); },
+  /* copie de siguranta (doar administratorul): toate colectiile, cu tot istoricul */
+  async exportAll(){ const get=async c=>(await this.fs.collection(c).get()).docs.map(d=>Object.assign({}, d.data(), {id:d.id})), projects={};
+    const out={settings:JSON.parse(JSON.stringify(S.settings)), users:await get('users'), cars:await get('cars'), costs:await get('carCosts'), fuel:await get('carFuel'), projects};
+    for(const p of (S.settings.projects||[])) projects[p]={vehicles:await get('projects/'+p+'/vehicles'), logs:await get('projects/'+p+'/logs'), employees:await get('projects/'+p+'/employees')};
+    return out; },
+  /* restaurare: baza devine identica cu fisierul (in afara de utilizatori si PIN-uri, care raman cum sunt) */
+  async importAll(b, onStep){ const ops=[], keep={}, del=[], cur={}, jr={}; let same=0;
+    const projs=Array.from(new Set((S.settings.projects||[]).concat((b.settings&&b.settings.projects)||[], Object.keys(b.projects||{}))));
+    /* 1. ce este acum in baza (se citeste oricum, ca sa stim ce trebuie sters); un document identic cu cel din fisier nu se mai scrie */
+    const scan=async c=>{ (await this.fs.collection(c).get()).docs.forEach(d=>{ const x=d.data(); cur[c+'/'+d.id]=F.stable(x); if(x && x.chg!=null) jr[c+'/'+d.id]=x; }); };
+    for(const c of ['cars','carCosts','carFuel']) await scan(c);
+    for(const p of projs) for(const k of ['vehicles','logs','employees']) await scan('projects/'+p+'/'+k);
+    const put=(path,x)=>{ const o=Object.assign({}, x); delete o.id; keep[path]=1; if(cur[path]!==undefined && cur[path]===F.stable(o)) same++; else ops.push([path,o]); };
+    (b.cars||[]).forEach(x=>put('cars/'+x.id,x)); (b.costs||[]).forEach(x=>put('carCosts/'+x.id,x)); (b.fuel||[]).forEach(x=>put('carFuel/'+x.id,x));
+    Object.keys(b.projects||{}).forEach(p=>['vehicles','logs','employees'].forEach(k=>((b.projects[p]||{})[k]||[]).forEach(x=>put('projects/'+p+'/'+k+'/'+x.id,x))));
+    /* 2. se sterge ce nu este in fisier; randurile de jurnal raman (nu se pierde urma a ce s-a facut dupa copie) */
+    Object.keys(cur).forEach(path=>{ if(!keep[path] && !jr[path]) del.push(path); });
+    /* randurile de jurnal scrise intr-un proiect care nu mai exista dupa restaurare se muta in primul proiect ramas, ca sa se mai vada in Jurnal */
+    const stay=(b.settings && b.settings.projects)||[];
+    Object.keys(jr).forEach(path=>{ const seg=path.split('/'); if(keep[path] || stay.indexOf(seg[1])>=0) return; if(stay.length) ops.push(['projects/'+stay[0]+'/logs/'+seg[3], jr[path]]); del.push(path); });
+    const st=Object.assign({}, b.settings), bk=F.bkBest(S.settings, b); if(bk) st.bk=bk; else delete st.bk; const setCh=F.stable(st)!==F.stable(S.settings);
+    const tot=ops.length+del.length+1; let done=0; if(onStep) onStep(0,tot);
+    for(let i=0;i<ops.length;i+=200){ await this.bulk(ops.slice(i,i+200)); done=Math.min(ops.length,i+200); if(onStep) onStep(done,tot); }
+    for(let i=0;i<del.length;i+=200){ await this.bulkDel(del.slice(i,i+200)); done=ops.length+Math.min(del.length,i+200); if(onStep) onStep(done,tot); }
+    if(setCh) await this.fs.doc('meta/settings').set(st); if(onStep) onStep(tot,tot);
+    this.xf={}; this.xl={}; this.xc={}; this.lm={}; this.gen++; this.mixFuel(); this.mixLogs(); return {set:ops.length+(setCh?1:0), del:del.length, same}; },
   async bulkEmps(list){ await this.bulk(list.map(e=>{ const d=Object.assign({}, e); delete d.id; return ['projects/'+e.project+'/employees/'+e.id, d]; })); },
   async bulkCars(list){ const ops=[]; list.forEach(x=>{ F.keepOdo(x.car); const d=Object.assign({}, x.car); delete d.id; ops.push(['cars/'+x.car.id, d]); if(x.cost) ops.push(['carCosts/'+x.car.id, x.cost]); }); await this.bulk(ops); },
   async saveUser(u,pin){
