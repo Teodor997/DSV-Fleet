@@ -194,6 +194,14 @@ F.people = v => (v.passengers||[]).length + ((!v.ext && (v.driverEmpId || v.driv
 F.carrier = id => (S.settings.carriers||[]).find(c=>c.id===id) || null;
 F.vName = v => v.plate || (F.isExt(v) ? ((F.carrier(v.carrierId)||{}).name || 'Transport extern') : (F.isPers(v) ? 'Mașina lui '+(v.driver||'…') : ''));
 F.projResp = p => (S.settings.projInfo||{})[p] || {};
+/* Destinatii: cea principala (settings.depot, id „main”) si cele adaugate (settings.dests=[{id,name,lat,lng}]).
+   Proiectul are destinatia lui (settings.projDest[proiect]=id; lipsa = cea principala); ruta o poate schimba (v.destId; gol = a proiectului). */
+F.dests = () => { const st=S.settings||{}, d=st.depot||{}; return [{id:'main', name:d.name||'Depozit', lat:d.lat, lng:d.lng, main:true}].concat((st.dests||[]).map(x=>({id:x.id, name:x.name||'Destinație', lat:x.lat, lng:x.lng}))); };
+F.destById = id => F.dests().find(d=>d.id===id) || null;
+F.projDest = p => F.destById(((S.settings||{}).projDest||{})[p]) || F.dests()[0];
+F.destOf = v => (v && v.destId && F.destById(v.destId)) || F.projDest(v?v.project:'');
+/* ruta are ca ultima oprire o destinatie care intre timp s-a mutat, s-a redenumit sau a fost inlocuita in Setari */
+F.destStale = v => { const s=(v.stops||[]).find(x=>x.depot), d=F.destOf(v); return !!(s && d.lat!=null && (Math.abs(s.lat-d.lat)>1e-5 || Math.abs(s.lng-d.lng)>1e-5 || s.name!==d.name)); };
 F.TARIFF = { km:'lei / km', cursa:'lei / cursă tur-retur', zi:'lei / zi', luna:'lei / lună (fix)' };
 F.extCost = v => F.costOf('ext_'+v.id);
 F.extKmMonth = (v,ym) => (Number(v.routeKm)||0)*2*F.trips(v)*F.monthDays(ym);
